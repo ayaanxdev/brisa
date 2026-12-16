@@ -2,11 +2,13 @@ import {
   Activity,
   Ban,
   ChevronUp,
+  Eye,
   Flame,
   Gauge,
   Navigation2,
   ShieldAlert,
   ShieldCheck,
+  SlidersHorizontal,
   Thermometer,
   Wind,
 } from 'lucide-react'
@@ -32,6 +34,7 @@ import {
   getNaqiTone,
 } from '../lib/aqiTheme'
 import { compassLabel, isWithinUpwindCone } from '../lib/geo'
+import { computeMieVisibility } from '../lib/exposurePhysics'
 
 const ADVISORY_LANGUAGES: { id: AdvisoryLanguage; label: string }[] = [
   { id: 'en', label: 'EN' },
@@ -52,6 +55,8 @@ interface AirTelemetryPanelProps {
   advisoryError: string | null
   advisoryLanguage: AdvisoryLanguage
   onAdvisoryLanguageChange: (language: AdvisoryLanguage) => void
+  simulatorOpen?: boolean
+  onToggleSimulator?: () => void
 }
 
 export function AirTelemetryPanel({
@@ -66,8 +71,11 @@ export function AirTelemetryPanel({
   advisoryError,
   advisoryLanguage,
   onAdvisoryLanguageChange,
+  simulatorOpen = false,
+  onToggleSimulator,
 }: AirTelemetryPanelProps) {
   const tone = getNaqiTone(air?.aqi.india_naqi ?? null)
+  const mieVisibility = computeMieVisibility(air?.pm25_ug_m3, air?.pm10_ug_m3)
   const windFrom = air?.wind.from_deg ?? null
   const windToward = windFrom != null ? (windFrom + 180) % 360 : null
 
@@ -334,6 +342,36 @@ export function AirTelemetryPanel({
                 : 'No active FRP'}
             </span>
           </div>
+        </div>
+
+        <div className="flex items-center justify-between pt-1 text-xs tabular-nums">
+          <div className="flex items-center gap-2 text-slate-200">
+            <Eye className="h-3.5 w-3.5 text-sky-400" />
+            <span>
+              {mieVisibility.isClearAirBaseline
+                ? '-- km visual range'
+                : `${
+                    mieVisibility.visualRangeKm >= 100
+                      ? Math.round(mieVisibility.visualRangeKm)
+                      : mieVisibility.visualRangeKm.toFixed(1)
+                  } km visual range`}
+            </span>
+          </div>
+          {onToggleSimulator && (
+            <button
+              type="button"
+              onClick={onToggleSimulator}
+              aria-pressed={simulatorOpen}
+              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[10px] font-medium transition-colors ${
+                simulatorOpen
+                  ? 'border-sky-400/45 bg-sky-500/22 text-sky-100'
+                  : 'border-white/[0.12] bg-white/[0.05] text-slate-200 hover:bg-white/10 hover:text-white'
+              }`}
+            >
+              <SlidersHorizontal className="h-2.5 w-2.5 text-sky-300" />
+              <span>{simulatorOpen ? 'Hide Simulator' : 'Haze & Lung Lab'}</span>
+            </button>
+          )}
         </div>
       </div>
 

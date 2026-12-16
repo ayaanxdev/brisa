@@ -1,0 +1,1009 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import {
+  Activity,
+  Eye,
+  Home,
+  Shield,
+  SlidersHorizontal,
+  Wind,
+  X,
+} from 'lucide-react'
+import {
+  CLEAR_AIR_BASELINE_PM25,
+  computeContrastTransmittance,
+  computeLungDose,
+  computeMieVisibility,
+  simulateIndoorPm25Decay,
+  type ActivityLevel,
+  type ExposureTier,
+  type MaskType,
+  type PurifierCadrMode,
+  type WindowState,
+} from '../lib/exposurePhysics'
+
+interface ExposureSimulatorPanelProps {
+  open: boolean
+  onClose: () => void
+  pm25: number | null
+  pm10?: number | null
+  windSpeedMs: number | null
+  locationLabel?: string
+}
+
+const ACTIVITY_OPTIONS: { id: ActivityLevel; label: string }[] = [
+  { id: 'resting', label: 'Rest' },
+  { id: 'walking', label: 'Walk' },
+  { id: 'running', label: 'Run/Cycle' },
+]
+
+const MASK_OPTIONS: { id: MaskType; label: string }[] = [
+  { id: 'none', label: 'None' },
+  { id: 'surgical', label: 'Surgical' },
+  { id: 'n95', label: 'N95' },
+]
+
+const WINDOW_OPTIONS: { id: WindowState; label: string }[] = [
+  { id: 'closed', label: 'Closed' },
+  { id: 'open', label: 'Open' },
+]
+
+const PURIFIER_OPTIONS: { id: PurifierCadrMode; label: string }[] = [
+  { id: 'off', label: 'Off' },
+  { id: 'eco', label: 'Eco' },
+  { id: 'turbo', label: 'Turbo' },
+]
+
+function getTierStyle(tier: ExposureTier): {
+  accent: string
+  badgeClass: string
+} {
+  switch (tier) {
+    case 'Minimal':
+      return {
+        accent: '#34d399',
+        badgeClass: 'border-emerald-400/35 bg-emerald-400/14 text-emerald-200',
+      }
+    case 'Moderate':
+      return {
+        accent: '#2dd4bf',
+        badgeClass: 'border-teal-400/35 bg-teal-400/14 text-teal-200',
+      }
+    case 'Elevated':
+      return {
+        accent: '#fbbf24',
+        badgeClass: 'border-amber-400/35 bg-amber-400/14 text-amber-200',
+      }
+    case 'High':
+      return {
+        accent: '#fb923c',
+        badgeClass: 'border-orange-400/35 bg-orange-400/14 text-orange-200',
+      }
+    case 'Severe':
+      return {
+        accent: '#fb7185',
+        badgeClass: 'border-rose-400/40 bg-rose-500/16 text-rose-200',
+      }
+  }
+}
+
+function lerp(a: number, b: number, t: number): number {
+  return a + (b - a) * t
+}
+
+function lerpRgb(
+  c1: [number, number, number],
+  c2: [number, number, number],
+  t: number,
+): string {
+  const clamped = Math.min(1, Math.max(0, t))
+  const r = Math.round(lerp(c1[0], c2[0], clamped))
+  const g = Math.round(lerp(c1[1], c2[1], clamped))
+  const b = Math.round(lerp(c1[2], c2[2], clamped))
+  return `rgb(${r}, ${g}, ${b})`
+}
+
+function formatDurationMinutes(minutes: number): string {
+  if (minutes < 60) return `${Math.round(minutes)} min`
+  const hrs = Math.floor(minutes / 60)
+  const mins = Math.round(minutes % 60)
+  return mins === 0 ? `${hrs}h` : `${hrs}h ${mins}m`
+}
+
+interface HazeCanvasProps {
+  extinctionPerKm: number
+  pm25Used: number
+  windSpeedMs: number | null
+}
+
+function HazeCanvasPreview({
+  extinctionPerKm,
+  pm25Used,
+  windSpeedMs,
+}: HazeCanvasProps) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null)
+  const targetExtRef = useRef(extinctionPerKm)
+  const targetPmRef = useRef(pm25Used)
+  const windRef = useRef(windSpeedMs ?? 2.8)
+  const scheduleRedrawRef = useRef<(() => void) | null>(null)
+  targetExtRef.current = extinctionPerKm
+  targetPmRef.current = pm25Used
+  windRef.current = windSpeedMs ?? 2.8
+
+  useEffect(() => {
+    const canvas = canvasRef.current
+    if (!canvas) return
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return
+
+    const reducedMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+
+    let currentExt = targetExtRef.current
+    let currentPm = targetPmRef.current
+    let rafId = 0
+    let lastTime = performance.now()
+
+    const motes = Array.from({ length: 34 }, (_, idx) => ({
+      x: ((idx * 73) % 100) / 100,
+      y: ((idx * 41 + 17) % 88) / 100,
+      r: 0.7 + (idx % 3) * 0.45,
+      speed: 0.012 + (idx % 5) * 0.004,
+      phase: idx * 0.9,
+    }))
+
+    // Deterministic urban skyline column definitions per optical layer
+    const skylineMid = [
+      0.26, 0.44, 0.34, 0.56, 0.39, 0.62, 0.31, 0.48, 0.54, 0.35, 0.46, 0.58,
+      0.3, 0.42, 0.5, 0.36,
+    ]
+    const skylineNear = [
+      0.3, 0.52, 0.38, 0.24, 0.58, 0.42, 0.33, 0.49, 0.28, 0.44, 0.36, 0.26,
+    ]
+
+    const drawFrame = (now: number) => {
+      const dt = Math.min(0.05, (now - lastTime) / 1000)
+      lastTime = now
+
+      // Smoothly ease extinction & PM2.5 when toggling Live vs Clean Air
+      const ease = reducedMotion ? 1 : 1 - Math.exp(-dt * 6.5)
+      currentExt = lerp(currentExt, targetExtRef.current, ease)
+      currentPm = lerp(currentPm, targetPmRef.current, ease)
+
+      const dpr = Math.min(2, window.devicePixelRatio || 1)
+      const rect = canvas.getBoundingClientRect()
+      const width = Math.max(240, Math.round(rect.width))
+      const height = Math.max(120, Math.round(rect.height))
+      if (
+        canvas.width !== Math.round(width * dpr) ||
+        canvas.height !== Math.round(height * dpr)
+      ) {
+        canvas.width = Math.round(width * dpr)
+        canvas.height = Math.round(height * dpr)
+      }
+
+      ctx.save()
+      ctx.scale(dpr, dpr)
+
+      // Normalized optical haze index [0..1]
+      const hazeIndex = Math.min(1, 1 - Math.exp(-currentExt * 1.45))
+      const horizonY = height * 0.72
+
+      // Sky gradient shifts from crisp indigo-sapphire to warm dusty smog scatter
+      const zenithColor = lerpRgb([7, 17, 36], [22, 23, 30], hazeIndex)
+      const midSkyColor = lerpRgb([16, 40, 74], [52, 46, 41], hazeIndex)
+      const horizonVeilRgb: [number, number, number] = [
+        Math.round(lerp(36, 114, hazeIndex)),
+        Math.round(lerp(72, 95, hazeIndex)),
+        Math.round(lerp(110, 75, hazeIndex)),
+      ]
+      const horizonColor = `rgb(${horizonVeilRgb[0]}, ${horizonVeilRgb[1]}, ${horizonVeilRgb[2]})`
+
+      const skyGrad = ctx.createLinearGradient(0, 0, 0, horizonY + 14)
+      skyGrad.addColorStop(0, zenithColor)
+      skyGrad.addColorStop(0.58, midSkyColor)
+      skyGrad.addColorStop(1, horizonColor)
+      ctx.fillStyle = skyGrad
+      ctx.fillRect(0, 0, width, height)
+
+      // Solar / lunar Mie forward-scattering glow near horizon
+      const sunX = width * 0.74
+      const sunY = height * 0.34
+      const haloRadius = lerp(34, 108, hazeIndex)
+      const halo = ctx.createRadialGradient(
+        sunX,
+        sunY,
+        2,
+        sunX,
+        sunY,
+        haloRadius,
+      )
+      const sunCoreAlpha = lerp(0.88, 0.28, hazeIndex)
+      halo.addColorStop(0, `rgba(255, 244, 218, ${sunCoreAlpha})`)
+      halo.addColorStop(
+        0.35,
+        `rgba(253, 214, 158, ${lerp(0.24, 0.3, hazeIndex)})`,
+      )
+      halo.addColorStop(1, 'rgba(253, 214, 158, 0)')
+      ctx.fillStyle = halo
+      ctx.fillRect(0, 0, width, horizonY + 20)
+
+      // Crisp solar disc when air is clear
+      if (hazeIndex < 0.72) {
+        ctx.beginPath()
+        ctx.arc(sunX, sunY, 7.5, 0, Math.PI * 2)
+        ctx.fillStyle = `rgba(255, 250, 236, ${lerp(0.9, 0.08, hazeIndex / 0.72)})`
+        ctx.fill()
+      }
+
+      // Layer 0: Distant mountain ridge at 7.5 km
+      const ridgeTrans = computeContrastTransmittance(currentExt, 7.5)
+      ctx.fillStyle = lerpRgb(horizonVeilRgb, [18, 30, 50], ridgeTrans)
+      ctx.beginPath()
+      ctx.moveTo(0, height)
+      for (let x = 0; x <= width; x += 14) {
+        const nx = x / width
+        const ridgeH =
+          Math.sin(nx * 5.2 + 0.4) * 14 +
+          Math.cos(nx * 11.4) * 6 +
+          Math.sin(nx * 2.1) * 8
+        ctx.lineTo(x, horizonY - 22 - ridgeH)
+      }
+      ctx.lineTo(width, height)
+      ctx.closePath()
+      ctx.fill()
+
+      // Layer 1: Outer urban skyline at 3.2 km
+      const farCityTrans = computeContrastTransmittance(currentExt, 3.2)
+      ctx.fillStyle = lerpRgb(horizonVeilRgb, [13, 22, 38], farCityTrans)
+      const farStep = width / skylineMid.length
+      skylineMid.forEach((hNorm, i) => {
+        const bw = farStep * 0.82
+        const bh = hNorm * (height * 0.42)
+        ctx.fillRect(i * farStep + 1, horizonY + 6 - bh, bw, bh + height * 0.3)
+      })
+
+      // Layer 2: Midtown silhouette at 1.4 km
+      const midCityTrans = computeContrastTransmittance(currentExt, 1.4)
+      ctx.fillStyle = lerpRgb(horizonVeilRgb, [10, 16, 28], midCityTrans)
+      const nearStep = width / skylineNear.length
+      skylineNear.forEach((hNorm, i) => {
+        const bw = nearStep * 0.76
+        const bh = hNorm * (height * 0.46)
+        const bx = i * nearStep + nearStep * 0.1
+        const by = horizonY + 12 - bh
+        ctx.fillRect(bx, by, bw, bh + height * 0.3)
+
+        // Subtle lit building windows attenuated by Beer-Lambert transmittance
+        if (midCityTrans > 0.25 && i % 2 === 0) {
+          ctx.fillStyle = `rgba(186, 230, 253, ${0.22 * midCityTrans})`
+          for (let wy = by + 6; wy < horizonY + 2; wy += 9) {
+            ctx.fillRect(bx + 4, wy, Math.max(2, bw * 0.22), 2)
+          }
+          ctx.fillStyle = lerpRgb(horizonVeilRgb, [10, 16, 28], midCityTrans)
+        }
+      })
+
+      // Layer 3: Foreground ground & silhouette at 0.35 km
+      const fgTrans = computeContrastTransmittance(currentExt, 0.35)
+      ctx.fillStyle = lerpRgb(horizonVeilRgb, [7, 11, 19], fgTrans)
+      ctx.fillRect(0, horizonY + 14, width, height - horizonY)
+
+      // Atmospheric haze veil gradient over lower horizon
+      const veilGrad = ctx.createLinearGradient(0, horizonY * 0.45, 0, height)
+      veilGrad.addColorStop(0, 'rgba(0,0,0,0)')
+      veilGrad.addColorStop(
+        0.7,
+        `rgba(${horizonVeilRgb[0]}, ${horizonVeilRgb[1]}, ${horizonVeilRgb[2]}, ${lerp(0.08, 0.58, hazeIndex)})`,
+      )
+      veilGrad.addColorStop(
+        1,
+        `rgba(${horizonVeilRgb[0]}, ${horizonVeilRgb[1]}, ${horizonVeilRgb[2]}, ${lerp(0.04, 0.32, hazeIndex)})`,
+      )
+      ctx.fillStyle = veilGrad
+      ctx.fillRect(0, 0, width, height)
+
+      // Suspended aerosol motes drifting with wind speed
+      const moteDensity = Math.min(1, currentPm / 180)
+      if (moteDensity > 0.04) {
+        const driftScale = reducedMotion
+          ? 0
+          : Math.max(0.4, Math.min(2.6, windRef.current / 3))
+        motes.forEach((m) => {
+          m.x = (m.x + m.speed * dt * driftScale) % 1
+          const px = m.x * width
+          const py =
+            m.y * height +
+            (reducedMotion ? 0 : Math.sin(now * 0.001 + m.phase) * 2.5)
+          ctx.beginPath()
+          ctx.arc(px, py, m.r, 0, Math.PI * 2)
+          ctx.fillStyle = `rgba(226, 214, 195, ${0.18 * moteDensity})`
+          ctx.fill()
+        })
+      }
+
+      ctx.restore()
+
+      if (!reducedMotion) {
+        rafId = window.requestAnimationFrame(drawFrame)
+      }
+    }
+
+    scheduleRedrawRef.current = () => {
+      if (reducedMotion) {
+        if (rafId) window.cancelAnimationFrame(rafId)
+        rafId = window.requestAnimationFrame(drawFrame)
+      }
+    }
+
+    rafId = window.requestAnimationFrame(drawFrame)
+    return () => {
+      scheduleRedrawRef.current = null
+      if (rafId) window.cancelAnimationFrame(rafId)
+    }
+  }, [])
+
+  // Ensure reduced-motion mode still redraws once whenever inputs change
+  useEffect(() => {
+    scheduleRedrawRef.current?.()
+  }, [extinctionPerKm, pm25Used, windSpeedMs])
+
+  return (
+    <canvas
+      ref={canvasRef}
+      className="block h-36 w-full"
+      aria-label="Real-time Mie scattering atmospheric visibility simulation"
+    />
+  )
+}
+
+export function ExposureSimulatorPanel({
+  open,
+  onClose,
+  pm25,
+  pm10,
+  windSpeedMs,
+  locationLabel,
+}: ExposureSimulatorPanelProps) {
+  const [compareCleanAir, setCompareCleanAir] = useState(false)
+  const [activity, setActivity] = useState<ActivityLevel>('walking')
+  const [mask, setMask] = useState<MaskType>('none')
+  const [durationMin, setDurationMin] = useState(60)
+  const [windowState, setWindowState] = useState<WindowState>('closed')
+  const [purifierMode, setPurifierMode] = useState<PurifierCadrMode>('eco')
+  const [hoveredMinute, setHoveredMinute] = useState<number | null>(null)
+
+  useEffect(() => {
+    if (!open) return
+    const onKeyDown = (evt: KeyboardEvent) => {
+      if (evt.key === 'Escape') onClose()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [open, onClose])
+
+  const activePm25ForHaze = compareCleanAir ? null : pm25
+  const activePm10ForHaze = compareCleanAir ? null : pm10
+
+  const visibility = useMemo(
+    () => computeMieVisibility(activePm25ForHaze, activePm10ForHaze, 2.5),
+    [activePm25ForHaze, activePm10ForHaze],
+  )
+
+  const lungDose = useMemo(
+    () =>
+      computeLungDose({
+        pm25_ug_m3: pm25,
+        durationMin,
+        activity,
+        mask,
+      }),
+    [pm25, durationMin, activity, mask],
+  )
+
+  const indoorDecay = useMemo(
+    () =>
+      simulateIndoorPm25Decay({
+        outdoorPm25_ug_m3: pm25,
+        windowState,
+        purifierMode,
+        durationMin: 240,
+        stepMin: 10,
+      }),
+    [pm25, windowState, purifierMode],
+  )
+
+  if (!open) return null
+
+  const tierStyle = getTierStyle(lungDose.exposureTier)
+
+  // SVG chart coordinates
+  const svgW = 360
+  const svgH = 128
+  const padL = 30
+  const padR = 12
+  const padT = 12
+  const padB = 22
+  const plotW = svgW - padL - padR
+  const plotH = svgH - padT - padB
+
+  const maxDataY = Math.max(
+    indoorDecay.safeThresholdUgM3 * 1.4,
+    indoorDecay.outdoorPm25Used * 0.9,
+    ...indoorDecay.points.map((p) => p.indoorPm25),
+  )
+  const yMax = Math.max(25, Math.ceil(maxDataY / 10) * 10)
+  const xForMin = (min: number) => padL + (min / 240) * plotW
+  const yForVal = (val: number) =>
+    padT + plotH - (Math.min(yMax, Math.max(0, val)) / yMax) * plotH
+
+  const linePath = indoorDecay.points
+    .map(
+      (pt, i) =>
+        `${i === 0 ? 'M' : 'L'}${xForMin(pt.minute).toFixed(1)},${yForVal(pt.indoorPm25).toFixed(1)}`,
+    )
+    .join(' ')
+
+  const areaPath = `${linePath} L${xForMin(240).toFixed(1)},${(padT + plotH).toFixed(1)} L${xForMin(0).toFixed(1)},${(padT + plotH).toFixed(1)} Z`
+
+  const safeY = yForVal(indoorDecay.safeThresholdUgM3)
+  const reachesSafe =
+    indoorDecay.minutesToSafeThreshold != null &&
+    indoorDecay.minutesToSafeThreshold <= 240
+  const curveColor =
+    indoorDecay.finalIndoorPm25 <= indoorDecay.safeThresholdUgM3
+      ? '#34d399'
+      : indoorDecay.exceedsSafeAtSteadyState
+        ? '#fbbf24'
+        : '#38bdf8'
+
+  const hoveredPoint =
+    hoveredMinute != null
+      ? indoorDecay.points.reduce((best, pt) =>
+          Math.abs(pt.minute - hoveredMinute) <
+          Math.abs(best.minute - hoveredMinute)
+            ? pt
+            : best,
+        )
+      : null
+
+  return (
+    <section
+      aria-label="Physical haze and lung-dose simulator"
+      className="glass-panel brisa-scroll pointer-events-auto flex max-h-full w-full max-w-[430px] flex-col overflow-y-auto rounded-3xl text-slate-100"
+    >
+      {/* Header */}
+      <div className="flex items-center justify-between gap-3 border-b border-white/[0.08] px-5 py-3.5">
+        <div className="flex items-center gap-2 min-w-0">
+          <SlidersHorizontal className="h-4 w-4 shrink-0 text-sky-400" />
+          <div className="min-w-0">
+            <h2 className="text-xs font-semibold uppercase tracking-[0.12em] text-slate-100">
+              Exposure & Haze Lab
+            </h2>
+            {locationLabel && (
+              <p className="truncate text-[10px] text-slate-400 tabular-nums">
+                {locationLabel}
+              </p>
+            )}
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          className="rounded-full p-1.5 text-slate-300 transition-colors hover:bg-white/10 hover:text-white"
+          aria-label="Close Exposure and Haze Lab"
+        >
+          <X className="h-4 w-4" />
+        </button>
+      </div>
+
+      {/* 1. Mie-Scattering Atmospheric Haze Preview */}
+      <div className="border-b border-white/[0.08] px-5 py-4 space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5">
+            <Eye className="h-3.5 w-3.5 text-sky-400" />
+            <span className="text-[11px] font-semibold uppercase tracking-[0.12em] text-slate-300">
+              Mie Optical Visibility
+            </span>
+          </div>
+
+          <div
+            role="tablist"
+            aria-label="Atmospheric haze reference mode"
+            className="inline-flex rounded-full border border-white/[0.08] bg-white/[0.04] p-0.5 text-[10px]"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={!compareCleanAir}
+              onClick={() => setCompareCleanAir(false)}
+              className={`rounded-full px-2.5 py-0.5 font-medium transition-colors ${
+                !compareCleanAir
+                  ? 'border border-sky-400/40 bg-sky-500/22 text-sky-100'
+                  : 'border border-transparent text-slate-300 hover:text-white'
+              }`}
+            >
+              Live
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={compareCleanAir}
+              onClick={() => setCompareCleanAir(true)}
+              className={`rounded-full px-2.5 py-0.5 font-medium transition-colors ${
+                compareCleanAir
+                  ? 'border border-emerald-400/40 bg-emerald-500/20 text-emerald-100'
+                  : 'border border-transparent text-slate-300 hover:text-white'
+              }`}
+            >
+              Clean Air
+            </button>
+          </div>
+        </div>
+
+        <div className="relative overflow-hidden rounded-2xl border border-white/[0.09]">
+          <HazeCanvasPreview
+            extinctionPerKm={visibility.extinctionPerKm}
+            pm25Used={visibility.pm25Used}
+            windSpeedMs={windSpeedMs}
+          />
+
+          {/* Top overlay readout */}
+          <div className="pointer-events-none absolute inset-x-3 top-2.5 flex items-center justify-between text-[11px]">
+            <span className="rounded-full bg-slate-950/65 px-2.5 py-0.5 font-medium text-slate-100 backdrop-blur-md border border-white/10">
+              {visibility.visibilityCategory}
+            </span>
+            <span className="rounded-full bg-slate-950/65 px-2.5 py-0.5 tabular-nums text-slate-200 backdrop-blur-md border border-white/10">
+              {visibility.isClearAirBaseline
+                ? `Baseline ${CLEAR_AIR_BASELINE_PM25.toFixed(0)} µg/m³`
+                : `${visibility.pm25Used.toFixed(1)} µg/m³`}
+            </span>
+          </div>
+
+          {/* Bottom atmospheric metrics strip */}
+          <div className="pointer-events-none absolute inset-x-3 bottom-2.5 flex items-end justify-between text-white">
+            <div>
+              <div className="text-[10px] uppercase tracking-wider text-slate-300/90">
+                Visual Range
+              </div>
+              <div className="text-xl font-light tracking-tight tabular-nums">
+                {visibility.visualRangeKm >= 100
+                  ? `${Math.round(visibility.visualRangeKm)}`
+                  : visibility.visualRangeKm.toFixed(1)}{' '}
+                <span className="text-xs text-slate-300">km</span>
+              </div>
+            </div>
+
+            <div className="text-right tabular-nums text-[10px] text-slate-200/90">
+              <div>b_ext {visibility.extinctionPerKm.toFixed(3)} km⁻¹</div>
+              <div>
+                {(visibility.contrastAttenuationFactor * 100).toFixed(0)}%
+                contrast loss @ {visibility.referenceDistanceKm} km
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* 2. Inhaled Lung-Dose Calculator */}
+      <div className="border-b border-white/[0.08] px-5 py-4 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5">
+            <Activity className="h-3.5 w-3.5 text-sky-400" />
+            <span className="text-[11px] font-semibold uppercase tracking-[0.12em] text-slate-300">
+              Inhaled Lung Dose
+            </span>
+          </div>
+          <span
+            className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${
+              lungDose.isClearAirBaseline
+                ? 'border-white/[0.14] bg-white/[0.06] text-slate-300'
+                : tierStyle.badgeClass
+            }`}
+          >
+            {lungDose.isClearAirBaseline
+              ? `Assumed ${CLEAR_AIR_BASELINE_PM25} µg/m³ Baseline`
+              : `${lungDose.exposureTier} Exposure`}
+          </span>
+        </div>
+
+        {/* Hero Dose Readout */}
+        <div className="flex items-baseline justify-between gap-4">
+          <div>
+            <div className="flex items-baseline gap-1.5 tabular-nums">
+              <span
+                className="text-3xl font-light tracking-tight"
+                style={{ color: tierStyle.accent }}
+              >
+                {lungDose.inhaledPm25Ug < 10
+                  ? lungDose.inhaledPm25Ug.toFixed(1)
+                  : Math.round(lungDose.inhaledPm25Ug)}
+              </span>
+              <span className="text-xs text-slate-300">µg inhaled</span>
+            </div>
+            <div className="mt-0.5 text-[11px] text-slate-300 tabular-nums">
+              {lungDose.retainedLungDoseUg.toFixed(1)} µg retained in alveoli
+            </div>
+          </div>
+
+          <div
+            className="text-right tabular-nums"
+            title="Modeled reference derived from WHO 24h PM2.5 guideline (15 µg/m³) × 20 m³/day adult respiratory volume = 300 µg/day"
+          >
+            <div className="text-sm font-semibold text-white">
+              {lungDose.whoDailyBudgetPct.toFixed(0)}%
+            </div>
+            <div className="text-[10px] text-slate-400">
+              of 300 µg ref (20 m³/d)
+            </div>
+          </div>
+        </div>
+
+        {/* Activity & Mask segmented pills */}
+        <div className="grid grid-cols-2 gap-2.5">
+          <div className="space-y-1">
+            <div className="flex items-center gap-1 text-[10px] uppercase tracking-wider text-slate-400">
+              <Wind className="h-3 w-3" />
+              <span>Activity</span>
+            </div>
+            <div
+              role="tablist"
+              aria-label="Activity level"
+              className="grid grid-cols-3 gap-0.5 rounded-full border border-white/[0.08] bg-white/[0.04] p-0.5"
+            >
+              {ACTIVITY_OPTIONS.map((opt) => {
+                const active = activity === opt.id
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setActivity(opt.id)}
+                    className={`rounded-full px-1.5 py-1 text-[10px] font-medium transition-colors ${
+                      active
+                        ? 'border border-sky-400/40 bg-sky-500/22 text-sky-100'
+                        : 'border border-transparent text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <div className="flex items-center gap-1 text-[10px] uppercase tracking-wider text-slate-400">
+              <Shield className="h-3 w-3" />
+              <span>Mask</span>
+            </div>
+            <div
+              role="tablist"
+              aria-label="Mask protection"
+              className="grid grid-cols-3 gap-0.5 rounded-full border border-white/[0.08] bg-white/[0.04] p-0.5"
+            >
+              {MASK_OPTIONS.map((opt) => {
+                const active = mask === opt.id
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setMask(opt.id)}
+                    className={`rounded-full px-1.5 py-1 text-[10px] font-medium transition-colors ${
+                      active
+                        ? 'border border-sky-400/40 bg-sky-500/22 text-sky-100'
+                        : 'border border-transparent text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+        </div>
+
+        {/* Duration Slider */}
+        <div className="space-y-1.5 pt-0.5">
+          <div className="flex items-center justify-between text-[11px] tabular-nums">
+            <span className="text-slate-300">
+              Exposure Duration:{' '}
+              <span className="font-medium text-white">
+                {formatDurationMinutes(durationMin)}
+              </span>
+            </span>
+            <span className="text-[10px] text-slate-400">
+              {lungDose.minuteVentilationLMin.toFixed(1)} L/min ·{' '}
+              {Math.round(lungDose.totalAirVolumeL).toLocaleString()} L
+            </span>
+          </div>
+          <input
+            type="range"
+            min={15}
+            max={240}
+            step={5}
+            value={durationMin}
+            onChange={(e) => setDurationMin(Number(e.target.value))}
+            aria-label="Exposure duration in minutes"
+            className="brisa-slider w-full"
+          />
+          <div className="flex justify-between text-[9px] text-slate-400 tabular-nums">
+            <span>15m</span>
+            <span>1h</span>
+            <span>2h</span>
+            <span>3h</span>
+            <span>4h</span>
+          </div>
+        </div>
+      </div>
+
+      {/* 3. Indoor PM2.5 Decay Simulator */}
+      <div className="px-5 py-4 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5">
+            <Home className="h-3.5 w-3.5 text-sky-400" />
+            <span className="text-[11px] font-semibold uppercase tracking-[0.12em] text-slate-300">
+              Indoor 4h Decay
+            </span>
+          </div>
+          <span className="tabular-nums text-[10px] text-slate-300">
+            {indoorDecay.isClearAirBaseline ? (
+              <span className="text-slate-300">
+                Assumed {CLEAR_AIR_BASELINE_PM25} µg/m³ outdoor baseline
+              </span>
+            ) : indoorDecay.minutesToSafeThreshold === 0 ? (
+              <span className="font-medium text-emerald-300">
+                Below 15 µg/m³
+              </span>
+            ) : reachesSafe ? (
+              <span className="font-medium text-emerald-300">
+                Reaches 15 µg/m³ in ~
+                {formatDurationMinutes(indoorDecay.minutesToSafeThreshold!)}
+              </span>
+            ) : (
+              <span className="font-medium text-amber-300">
+                Steady {indoorDecay.steadyStatePm25.toFixed(0)} µg/m³
+              </span>
+            )}
+          </span>
+        </div>
+
+        {/* Windows & Purifier controls */}
+        <div className="grid grid-cols-2 gap-2.5">
+          <div className="space-y-1">
+            <div className="text-[10px] uppercase tracking-wider text-slate-400">
+              Windows
+            </div>
+            <div
+              role="tablist"
+              aria-label="Window state"
+              className="grid grid-cols-2 gap-0.5 rounded-full border border-white/[0.08] bg-white/[0.04] p-0.5"
+            >
+              {WINDOW_OPTIONS.map((opt) => {
+                const active = windowState === opt.id
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setWindowState(opt.id)}
+                    className={`rounded-full px-2 py-1 text-[10px] font-medium transition-colors ${
+                      active
+                        ? 'border border-sky-400/40 bg-sky-500/22 text-sky-100'
+                        : 'border border-transparent text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <div className="text-[10px] uppercase tracking-wider text-slate-400">
+              Purifier CADR
+            </div>
+            <div
+              role="tablist"
+              aria-label="Air purifier mode"
+              className="grid grid-cols-3 gap-0.5 rounded-full border border-white/[0.08] bg-white/[0.04] p-0.5"
+            >
+              {PURIFIER_OPTIONS.map((opt) => {
+                const active = purifierMode === opt.id
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setPurifierMode(opt.id)}
+                    className={`rounded-full px-1.5 py-1 text-[10px] font-medium transition-colors ${
+                      active
+                        ? 'border border-sky-400/40 bg-sky-500/22 text-sky-100'
+                        : 'border border-transparent text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+        </div>
+
+        {/* Crisp SVG Time-Series Curve */}
+        <div className="relative">
+          <svg
+            viewBox={`0 0 ${svgW} ${svgH}`}
+            className="h-32 w-full overflow-visible"
+            role="img"
+            aria-label="Projected 4-hour indoor PM2.5 concentration curve"
+            onMouseLeave={() => setHoveredMinute(null)}
+            onMouseMove={(e) => {
+              const rect = e.currentTarget.getBoundingClientRect()
+              const relX = ((e.clientX - rect.left) / rect.width) * svgW
+              const min = ((relX - padL) / plotW) * 240
+              if (min >= 0 && min <= 240) {
+                setHoveredMinute(min)
+              } else {
+                setHoveredMinute(null)
+              }
+            }}
+          >
+            <defs>
+              <linearGradient
+                id="brisaIndoorFill"
+                x1="0"
+                y1="0"
+                x2="0"
+                y2="1"
+              >
+                <stop offset="0%" stopColor={curveColor} stopOpacity="0.3" />
+                <stop offset="100%" stopColor={curveColor} stopOpacity="0.02" />
+              </linearGradient>
+            </defs>
+
+            {/* Horizontal grid lines */}
+            {[0, 0.5, 1].map((frac) => {
+              const val = yMax * frac
+              const y = yForVal(val)
+              return (
+                <g key={frac}>
+                  <line
+                    x1={padL}
+                    x2={svgW - padR}
+                    y1={y}
+                    y2={y}
+                    stroke="rgba(255,255,255,0.06)"
+                    strokeWidth="1"
+                  />
+                  <text
+                    x={padL - 5}
+                    y={y + 3}
+                    textAnchor="end"
+                    fill="#94a3b8"
+                    fontSize="9"
+                  >
+                    {Math.round(val)}
+                  </text>
+                </g>
+              )
+            })}
+
+            {/* WHO 15 ug/m^3 24-hour guideline reference line */}
+            <line
+              x1={padL}
+              x2={svgW - padR}
+              y1={safeY}
+              y2={safeY}
+              stroke="rgba(52, 211, 153, 0.55)"
+              strokeWidth="1"
+              strokeDasharray="3 3"
+            />
+            <text
+              x={svgW - padR}
+              y={safeY - 4}
+              textAnchor="end"
+              fill="#6ee7b7"
+              fontSize="8.5"
+            >
+              15 µg/m³ WHO 24h guideline
+            </text>
+
+            {/* Area & Trajectory Line */}
+            <path d={areaPath} fill="url(#brisaIndoorFill)" />
+            <path
+              d={linePath}
+              fill="none"
+              stroke={curveColor}
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+
+            {/* Crossing marker when safe threshold is reached */}
+            {reachesSafe && indoorDecay.minutesToSafeThreshold! > 0 && (
+              <g>
+                <circle
+                  cx={xForMin(indoorDecay.minutesToSafeThreshold!)}
+                  cy={safeY}
+                  r="3.5"
+                  fill="#34d399"
+                  stroke="#06090f"
+                  strokeWidth="1.5"
+                />
+              </g>
+            )}
+
+            {/* Hover scrub cursor */}
+            {hoveredPoint && (
+              <g>
+                <line
+                  x1={xForMin(hoveredPoint.minute)}
+                  x2={xForMin(hoveredPoint.minute)}
+                  y1={padT}
+                  y2={padT + plotH}
+                  stroke="rgba(255,255,255,0.22)"
+                  strokeWidth="1"
+                />
+                <circle
+                  cx={xForMin(hoveredPoint.minute)}
+                  cy={yForVal(hoveredPoint.indoorPm25)}
+                  r="3.5"
+                  fill={curveColor}
+                  stroke="#0f172a"
+                  strokeWidth="1.5"
+                />
+              </g>
+            )}
+
+            {/* X-axis ticks */}
+            {[0, 60, 120, 180, 240].map((m) => (
+              <text
+                key={m}
+                x={xForMin(m)}
+                y={svgH - 4}
+                textAnchor={m === 0 ? 'start' : m === 240 ? 'end' : 'middle'}
+                fill="#94a3b8"
+                fontSize="9"
+              >
+                {m / 60}h
+              </text>
+            ))}
+          </svg>
+
+          {hoveredPoint && (
+            <div className="pointer-events-none absolute top-0 left-8 rounded-full border border-white/12 bg-slate-950/85 px-2.5 py-0.5 text-[10px] tabular-nums text-slate-100 backdrop-blur-md">
+              +{hoveredPoint.minute} min · {hoveredPoint.indoorPm25.toFixed(1)}{' '}
+              µg/m³
+            </div>
+          )}
+        </div>
+
+        {/* Summary footer */}
+        <div className="flex items-center justify-between gap-2 pt-1 text-[11px] tabular-nums text-slate-300 border-t border-white/[0.06]">
+          <span>
+            Start{' '}
+            <strong className="font-medium text-white">
+              {indoorDecay.initialIndoorPm25.toFixed(0)}
+            </strong>{' '}
+            → 4h{' '}
+            <strong className="font-medium text-white">
+              {indoorDecay.finalIndoorPm25.toFixed(1)}
+            </strong>{' '}
+            µg/m³
+          </span>
+          <span className="text-[10px] text-slate-400">
+            {indoorDecay.achPerHour.toFixed(2)} +{' '}
+            {indoorDecay.purifierAchPerHour.toFixed(1)} ACH
+          </span>
+        </div>
+      </div>
+    </section>
+  )
+}

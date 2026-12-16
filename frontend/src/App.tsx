@@ -3,6 +3,7 @@ import {
   Ban,
   Check,
   Crosshair,
+  Eye,
   Flame,
   MapPin,
   RefreshCw,
@@ -12,8 +13,10 @@ import {
 import { AirTelemetryPanel } from './components/AirTelemetryPanel'
 import { BrisaMap } from './components/BrisaMap'
 import { EvalLabDrawer } from './components/EvalLabDrawer'
+import { ExposureSimulatorPanel } from './components/ExposureSimulatorPanel'
 import { CITY_PRESETS } from './data/samples'
 import { queryAirAdvisory, queryBrisaLocation } from './lib/api'
+import { computeMieVisibility } from './lib/exposurePhysics'
 import type {
   AdvisoryLanguage,
   AirAdvisoryResponse,
@@ -59,6 +62,7 @@ export function App() {
   })
   const [mode, setMode] = useState<DataSourceMode>('auto')
   const [drawerOpen, setDrawerOpen] = useState(false)
+  const [simulatorOpen, setSimulatorOpen] = useState(false)
   const [panelCollapsed, setPanelCollapsed] = useState(false)
   const [copiedCoords, setCopiedCoords] = useState(false)
   const [mapStyleStatus, setMapStyleStatus] = useState<'openfreemap' | 'fallback'>(
@@ -199,6 +203,24 @@ export function App() {
   }
 
   const primaryLatency = telemetries[0]?.latencyMs
+  const rightDrawerOpen = drawerOpen || simulatorOpen
+  const liveVisibility = computeMieVisibility(air?.pm25_ug_m3, air?.pm10_ug_m3)
+
+  const toggleEvalDrawer = () => {
+    setDrawerOpen((prev) => {
+      const next = !prev
+      if (next) setSimulatorOpen(false)
+      return next
+    })
+  }
+
+  const toggleSimulator = () => {
+    setSimulatorOpen((prev) => {
+      const next = !prev
+      if (next) setDrawerOpen(false)
+      return next
+    })
+  }
 
   return (
     <main className="relative h-screen w-screen overflow-hidden select-none">
@@ -207,7 +229,7 @@ export function App() {
         target={target}
         air={air}
         hotspots={hotspots?.hotspots ?? []}
-        drawerOpen={drawerOpen}
+        drawerOpen={rightDrawerOpen}
         panelCollapsed={panelCollapsed}
         onSelectCoord={handleMapClick}
         onMapStyleStatus={setMapStyleStatus}
@@ -288,8 +310,27 @@ export function App() {
 
             <button
               type="button"
+              aria-expanded={simulatorOpen}
+              onClick={toggleSimulator}
+              className={`glass-pill inline-flex items-center gap-2 rounded-full px-4 py-1.5 text-xs font-medium transition-colors ${
+                simulatorOpen
+                  ? 'border-sky-400/50 bg-sky-500/22 text-sky-100'
+                  : 'text-slate-100 hover:bg-white/10 hover:text-white'
+              }`}
+            >
+              <Eye className="h-3.5 w-3.5 text-sky-400" />
+              <span>Haze &amp; Lung Lab</span>
+              <span className="rounded-full bg-white/[0.08] px-2 py-0.5 text-[10px] font-semibold text-slate-200 tabular-nums">
+                {air?.pm25_ug_m3 != null
+                  ? `${liveVisibility.visualRangeKm >= 100 ? Math.round(liveVisibility.visualRangeKm) : liveVisibility.visualRangeKm.toFixed(1)} km`
+                  : 'Sim'}
+              </span>
+            </button>
+
+            <button
+              type="button"
               aria-expanded={drawerOpen}
-              onClick={() => setDrawerOpen((prev) => !prev)}
+              onClick={toggleEvalDrawer}
               className={`glass-pill inline-flex items-center gap-2 rounded-full px-4 py-1.5 text-xs font-medium transition-colors ${
                 drawerOpen
                   ? 'border-sky-400/50 bg-sky-500/22 text-sky-100'
@@ -315,11 +356,11 @@ export function App() {
           </div>
         </header>
 
-        {/* Panels Row: Left Telemetry + Right Eval Lab (responsive non-overlapping) */}
+        {/* Panels Row: Left Telemetry + Right Eval/Exposure Drawer (responsive non-overlapping) */}
         <div className="relative flex min-h-0 flex-1 items-start justify-between gap-4">
           <div
             className={`h-full min-h-0 flex-col items-start ${
-              drawerOpen ? 'hidden lg:flex' : 'flex'
+              rightDrawerOpen ? 'hidden lg:flex' : 'flex'
             }`}
           >
             <AirTelemetryPanel
@@ -334,10 +375,25 @@ export function App() {
               advisoryError={visibleAdvisoryError}
               advisoryLanguage={advisoryLanguage}
               onAdvisoryLanguageChange={setAdvisoryLanguage}
+              simulatorOpen={simulatorOpen}
+              onToggleSimulator={toggleSimulator}
             />
           </div>
 
           <div className="ml-auto flex h-full min-h-0 flex-col items-end justify-between">
+            <ExposureSimulatorPanel
+              open={simulatorOpen}
+              onClose={() => setSimulatorOpen(false)}
+              pm25={air?.pm25_ug_m3 ?? null}
+              pm10={air?.pm10_ug_m3 ?? null}
+              windSpeedMs={air?.wind.speed_ms ?? null}
+              locationLabel={
+                air
+                  ? `${air.coordinates.lat.toFixed(4)}, ${air.coordinates.lon.toFixed(4)}`
+                  : `${target.lat.toFixed(4)}, ${target.lon.toFixed(4)} · no live reading`
+              }
+            />
+
             <EvalLabDrawer
               open={drawerOpen}
               onClose={() => setDrawerOpen(false)}
@@ -353,7 +409,7 @@ export function App() {
             />
 
             {/* Minimal Spatial Legend Pill (bottom-right above attribution, hidden when drawer open) */}
-            {!drawerOpen && (
+            {!rightDrawerOpen && (
               <div className="glass-pill mt-auto mb-10 mr-10 hidden items-center gap-3 rounded-full px-3.5 py-1.5 text-[11px] text-slate-200 xl:inline-flex">
                 <span className="inline-flex items-center gap-1.5">
                   <Wind className="h-3 w-3 text-sky-300" />

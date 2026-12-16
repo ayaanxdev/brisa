@@ -75,6 +75,7 @@ export interface CurrentAirResponse {
   cache_hit: boolean
   pm25_ug_m3: number | null
   pm25_uncertainty_ug_m3: number | null
+  pm10_ug_m3?: number | null
   wind: WindInfo
   aqi: AqiInfo
   provenance: ProvenanceInfo
