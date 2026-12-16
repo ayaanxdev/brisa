@@ -6,6 +6,7 @@ import {
   Gauge,
   Navigation2,
   ShieldAlert,
+  ShieldCheck,
   Thermometer,
   Wind,
 } from 'lucide-react'
@@ -19,13 +20,25 @@ import {
   XAxis,
   YAxis,
 } from 'recharts'
-import type { CurrentAirResponse, HotspotItem } from '../types/air'
+import type {
+  AdvisoryLanguage,
+  AirAdvisoryResponse,
+  CurrentAirResponse,
+  HotspotItem,
+} from '../types/air'
 import {
   formatRejectionReason,
   formatSourceLabel,
   getNaqiTone,
 } from '../lib/aqiTheme'
 import { compassLabel, isWithinUpwindCone } from '../lib/geo'
+
+const ADVISORY_LANGUAGES: { id: AdvisoryLanguage; label: string }[] = [
+  { id: 'en', label: 'EN' },
+  { id: 'hi', label: 'हिन्दी' },
+  { id: 'hinglish', label: 'Hinglish' },
+  { id: 'kn', label: 'ಕನ್ನಡ' },
+]
 
 interface AirTelemetryPanelProps {
   air: CurrentAirResponse | null
@@ -34,6 +47,11 @@ interface AirTelemetryPanelProps {
   isSampleFallback: boolean
   collapsed: boolean
   onToggleCollapse: () => void
+  advisory: AirAdvisoryResponse | null
+  advisoryLoading: boolean
+  advisoryError: string | null
+  advisoryLanguage: AdvisoryLanguage
+  onAdvisoryLanguageChange: (language: AdvisoryLanguage) => void
 }
 
 export function AirTelemetryPanel({
@@ -43,6 +61,11 @@ export function AirTelemetryPanel({
   isSampleFallback,
   collapsed,
   onToggleCollapse,
+  advisory,
+  advisoryLoading,
+  advisoryError,
+  advisoryLanguage,
+  onAdvisoryLanguageChange,
 }: AirTelemetryPanelProps) {
   const tone = getNaqiTone(air?.aqi.india_naqi ?? null)
   const windFrom = air?.wind.from_deg ?? null
@@ -314,8 +337,102 @@ export function AirTelemetryPanel({
         </div>
       </div>
 
+      {/* ClaimGuard Multilingual Advisory */}
+      <div className="py-4 border-b border-white/[0.08] space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5">
+            <ShieldCheck className="h-3.5 w-3.5 text-sky-400" />
+            <h2 className="text-[11px] font-semibold uppercase tracking-[0.12em] text-slate-300">
+              ClaimGuard Advisory
+            </h2>
+          </div>
+
+          {advisory && (
+            <span
+              className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${
+                advisory.generation_mode === 'llm_verified'
+                  ? 'border-emerald-400/35 bg-emerald-400/12 text-emerald-200'
+                  : 'border-white/[0.12] bg-white/[0.05] text-slate-300'
+              }`}
+            >
+              {advisory.generation_mode === 'llm_verified'
+                ? 'Slot-Verified AI'
+                : 'Deterministic Fact-Graph'}
+            </span>
+          )}
+        </div>
+
+        <div
+          role="tablist"
+          aria-label="Advisory language"
+          className="grid grid-cols-4 gap-0.5 rounded-full border border-white/[0.08] bg-white/[0.04] p-0.5"
+        >
+          {ADVISORY_LANGUAGES.map((lang) => {
+            const active = advisoryLanguage === lang.id
+            return (
+              <button
+                key={lang.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => onAdvisoryLanguageChange(lang.id)}
+                className={`rounded-full px-2 py-1 text-[11px] font-medium transition-colors ${
+                  active
+                    ? 'border border-sky-400/40 bg-sky-500/22 text-sky-100'
+                    : 'border border-transparent text-slate-300 hover:text-white'
+                }`}
+              >
+                {lang.label}
+              </button>
+            )
+          })}
+        </div>
+
+        {advisoryLoading && !advisory ? (
+          <div className="animate-pulse space-y-2 py-1">
+            <div className="h-3.5 w-3/4 rounded bg-white/10" />
+            <div className="h-10 w-full rounded bg-white/[0.06]" />
+          </div>
+        ) : advisoryError ? (
+          <p className="text-[11px] leading-relaxed text-rose-200/90">
+            Advisory unavailable: {advisoryError}
+          </p>
+        ) : advisory ? (
+          <div
+            className={`space-y-2 transition-opacity ${
+              advisoryLoading ? 'opacity-60' : 'opacity-100'
+            }`}
+          >
+            <p className="text-xs font-medium leading-snug text-white">
+              {advisory.headline}
+            </p>
+            <p className="text-[11px] leading-relaxed text-slate-300">
+              {advisory.advisory}
+            </p>
+            <ul className="space-y-1 pt-0.5">
+              {advisory.actions.map((action, idx) => (
+                <li
+                  key={idx}
+                  className="flex items-start gap-2 text-[11px] leading-snug text-slate-200"
+                >
+                  <span
+                    aria-hidden="true"
+                    className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-sky-400/85"
+                  />
+                  <span>{action}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : (
+          <p className="text-[11px] text-slate-400">
+            Waiting for air-quality reading…
+          </p>
+        )}
+      </div>
+
       {/* Wind-Aware IDW Provenance & Station Weights */}
-      <div className="pt-5">
+      <div className="pt-4">
         <div className="mb-2 flex items-center justify-between">
           <h2 className="text-[11px] font-semibold uppercase tracking-[0.12em] text-slate-300">
             Station Weight Provenance

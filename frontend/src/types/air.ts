@@ -130,3 +130,17 @@ export interface CityPreset {
   lon: number
   zoom: number
 }
+
+export type AdvisoryLanguage = 'en' | 'hi' | 'hinglish' | 'kn'
+
+export type AdvisoryGenerationMode = 'llm_verified' | 'deterministic_fallback'
+
+export interface AirAdvisoryResponse {
+  language: AdvisoryLanguage
+  headline: string
+  advisory: string
+  actions: string[]
+  verified_slots: Record<string, string | number | boolean | null>
+  generation_mode: AdvisoryGenerationMode
+  fallback_reason: string | null
+}

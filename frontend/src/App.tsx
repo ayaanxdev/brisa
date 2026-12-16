@@ -13,14 +13,38 @@ import { AirTelemetryPanel } from './components/AirTelemetryPanel'
 import { BrisaMap } from './components/BrisaMap'
 import { EvalLabDrawer } from './components/EvalLabDrawer'
 import { CITY_PRESETS } from './data/samples'
-import { queryBrisaLocation } from './lib/api'
+import { queryAirAdvisory, queryBrisaLocation } from './lib/api'
 import type {
+  AdvisoryLanguage,
+  AirAdvisoryResponse,
   CurrentAirResponse,
   DataSourceMode,
   EndpointTelemetry,
   HealthResponse,
   HotspotsResponse,
 } from './types/air'
+
+function getAdvisoryRequestKey(
+  air: CurrentAirResponse | null,
+  language: AdvisoryLanguage,
+  mode: DataSourceMode,
+): string | null {
+  if (!air) return null
+  return JSON.stringify({
+    lat: air.coordinates.lat,
+    lon: air.coordinates.lon,
+    source_type: air.source_type,
+    pm25: air.pm25_ug_m3,
+    naqi: air.aqi.india_naqi,
+    epa: air.aqi.us_epa_aqi,
+    windSpeed: air.wind.speed_ms,
+    windDeg: air.wind.from_deg,
+    upwind: air.thermal_hotspots.upwind_count,
+    stations: air.provenance.used_stations.length,
+    language,
+    mode,
+  })
+}
 
 export function App() {
   const defaultCity = CITY_PRESETS[0]
@@ -48,6 +72,16 @@ export function App() {
   const [isSampleFallback, setIsSampleFallback] = useState(false)
   const [liveError, setLiveError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
+  const [advisoryLanguage, setAdvisoryLanguage] = useState<AdvisoryLanguage>('en')
+  const [advisoryState, setAdvisoryState] = useState<{
+    key: string
+    data: AirAdvisoryResponse
+  } | null>(null)
+  const [advisoryLoading, setAdvisoryLoading] = useState(false)
+  const [advisoryErrorState, setAdvisoryErrorState] = useState<{
+    key: string
+    message: string
+  } | null>(null)
   const abortRef = useRef<AbortController | null>(null)
 
   const runQuery = useCallback(
@@ -90,6 +124,54 @@ export function App() {
   useEffect(() => {
     void runQuery(target.lat, target.lon, mode)
   }, [target.lat, target.lon, mode, runQuery])
+
+  const activeAdvisoryKey = getAdvisoryRequestKey(air, advisoryLanguage, mode)
+
+  useEffect(() => {
+    if (!air || !activeAdvisoryKey) {
+      setAdvisoryState(null)
+      setAdvisoryErrorState(null)
+      setAdvisoryLoading(false)
+      return
+    }
+    const controller = new AbortController()
+    setAdvisoryState(null)
+    setAdvisoryErrorState(null)
+    setAdvisoryLoading(true)
+    void queryAirAdvisory(air, advisoryLanguage, mode, controller.signal)
+      .then((res) => {
+        if (!controller.signal.aborted) {
+          setAdvisoryState({ key: activeAdvisoryKey, data: res })
+        }
+      })
+      .catch((err) => {
+        if (!controller.signal.aborted) {
+          setAdvisoryState(null)
+          setAdvisoryErrorState({
+            key: activeAdvisoryKey,
+            message:
+              err instanceof Error ? err.message : 'Advisory request failed',
+          })
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setAdvisoryLoading(false)
+        }
+      })
+    return () => controller.abort()
+  }, [air, advisoryLanguage, mode, activeAdvisoryKey])
+
+  const visibleAdvisory =
+    advisoryState && activeAdvisoryKey && advisoryState.key === activeAdvisoryKey
+      ? advisoryState.data
+      : null
+  const visibleAdvisoryError =
+    advisoryErrorState &&
+    activeAdvisoryKey &&
+    advisoryErrorState.key === activeAdvisoryKey
+      ? advisoryErrorState.message
+      : null
 
   const handleSelectCity = (cityId: 'bengaluru' | 'delhi') => {
     const preset = CITY_PRESETS.find((c) => c.id === cityId)
@@ -247,6 +329,11 @@ export function App() {
               isSampleFallback={isSampleFallback}
               collapsed={panelCollapsed}
               onToggleCollapse={() => setPanelCollapsed((prev) => !prev)}
+              advisory={visibleAdvisory}
+              advisoryLoading={advisoryLoading}
+              advisoryError={visibleAdvisoryError}
+              advisoryLanguage={advisoryLanguage}
+              onAdvisoryLanguageChange={setAdvisoryLanguage}
             />
           </div>
 
