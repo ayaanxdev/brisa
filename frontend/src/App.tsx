@@ -294,12 +294,12 @@ export function App() {
             </button>
           </div>
 
-          {/* Right Controls: Refresh & Collapsible API & Eval Lab */}
-          <div className="pointer-events-auto flex items-center gap-2">
+          {/* Right Controls: Refresh & Collapsible Labs */}
+          <div className="pointer-events-auto flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => void runQuery(target.lat, target.lon, mode)}
-              className="glass-pill flex h-9 w-9 items-center justify-center rounded-full text-slate-100 transition-colors hover:bg-white/10 hover:text-white"
+              className="glass-pill flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-slate-100 transition-colors hover:bg-white/10 hover:text-white"
               aria-label="Refresh air quality query"
               title="Refresh air quality query"
             >
@@ -312,14 +312,15 @@ export function App() {
               type="button"
               aria-expanded={simulatorOpen}
               onClick={toggleSimulator}
-              className={`glass-pill inline-flex items-center gap-2 rounded-full px-4 py-1.5 text-xs font-medium transition-colors ${
+              className={`glass-pill inline-flex items-center gap-1.5 sm:gap-2 rounded-full px-3 py-1.5 sm:px-4 text-xs font-medium transition-colors ${
                 simulatorOpen
                   ? 'border-sky-400/50 bg-sky-500/22 text-sky-100'
                   : 'text-slate-100 hover:bg-white/10 hover:text-white'
               }`}
             >
-              <Eye className="h-3.5 w-3.5 text-sky-400" />
-              <span>Haze &amp; Lung Lab</span>
+              <Eye className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+              <span className="sm:hidden">Haze Lab</span>
+              <span className="hidden sm:inline">Haze &amp; Lung Lab</span>
               <span className="rounded-full bg-white/[0.08] px-2 py-0.5 text-[10px] font-semibold text-slate-200 tabular-nums">
                 {air?.pm25_ug_m3 != null
                   ? `${liveVisibility.visualRangeKm >= 100 ? Math.round(liveVisibility.visualRangeKm) : liveVisibility.visualRangeKm.toFixed(1)} km`
@@ -331,14 +332,15 @@ export function App() {
               type="button"
               aria-expanded={drawerOpen}
               onClick={toggleEvalDrawer}
-              className={`glass-pill inline-flex items-center gap-2 rounded-full px-4 py-1.5 text-xs font-medium transition-colors ${
+              className={`glass-pill inline-flex items-center gap-1.5 sm:gap-2 rounded-full px-3 py-1.5 sm:px-4 text-xs font-medium transition-colors ${
                 drawerOpen
                   ? 'border-sky-400/50 bg-sky-500/22 text-sky-100'
                   : 'text-slate-100 hover:bg-white/10 hover:text-white'
               }`}
             >
-              <Terminal className="h-3.5 w-3.5 text-sky-400" />
-              <span>API & Eval Lab</span>
+              <Terminal className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+              <span className="sm:hidden">Eval Lab</span>
+              <span className="hidden sm:inline">API &amp; Eval Lab</span>
               <span
                 className={`rounded-full px-2 py-0.5 text-[10px] font-semibold tabular-nums ${
                   isSampleFallback
@@ -387,6 +389,7 @@ export function App() {
               pm25={air?.pm25_ug_m3 ?? null}
               pm10={air?.pm10_ug_m3 ?? null}
               windSpeedMs={air?.wind.speed_ms ?? null}
+              isSampleFallback={isSampleFallback}
               locationLabel={
                 air
                   ? `${air.coordinates.lat.toFixed(4)}, ${air.coordinates.lon.toFixed(4)}`

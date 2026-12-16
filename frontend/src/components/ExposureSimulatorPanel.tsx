@@ -27,6 +27,7 @@ interface ExposureSimulatorPanelProps {
   pm25: number | null
   pm10?: number | null
   windSpeedMs: number | null
+  isSampleFallback?: boolean
   locationLabel?: string
 }
 
@@ -103,9 +104,10 @@ function lerpRgb(
 }
 
 function formatDurationMinutes(minutes: number): string {
-  if (minutes < 60) return `${Math.round(minutes)} min`
-  const hrs = Math.floor(minutes / 60)
-  const mins = Math.round(minutes % 60)
+  const totalMinutes = Math.round(minutes)
+  if (totalMinutes < 60) return `${totalMinutes} min`
+  const hrs = Math.floor(totalMinutes / 60)
+  const mins = totalMinutes % 60
   return mins === 0 ? `${hrs}h` : `${hrs}h ${mins}m`
 }
 
@@ -363,6 +365,7 @@ export function ExposureSimulatorPanel({
   pm25,
   pm10,
   windSpeedMs,
+  isSampleFallback = false,
   locationLabel,
 }: ExposureSimulatorPanelProps) {
   const [compareCleanAir, setCompareCleanAir] = useState(false)
@@ -477,9 +480,16 @@ export function ExposureSimulatorPanel({
         <div className="flex items-center gap-2 min-w-0">
           <SlidersHorizontal className="h-4 w-4 shrink-0 text-sky-400" />
           <div className="min-w-0">
-            <h2 className="text-xs font-semibold uppercase tracking-[0.12em] text-slate-100">
-              Exposure & Haze Lab
-            </h2>
+            <div className="flex items-center gap-2">
+              <h2 className="text-xs font-semibold uppercase tracking-[0.12em] text-slate-100">
+                Exposure & Haze Lab
+              </h2>
+              {isSampleFallback && (
+                <span className="rounded-full border border-amber-400/40 bg-amber-400/14 px-2 py-0.5 text-[10px] font-medium text-amber-200">
+                  Sample Fallback
+                </span>
+              )}
+            </div>
             {locationLabel && (
               <p className="truncate text-[10px] text-slate-400 tabular-nums">
                 {locationLabel}
@@ -523,7 +533,7 @@ export function ExposureSimulatorPanel({
                   : 'border border-transparent text-slate-300 hover:text-white'
               }`}
             >
-              Live
+              {isSampleFallback ? 'Sample' : 'Live'}
             </button>
             <button
               type="button"
@@ -845,9 +855,19 @@ export function ExposureSimulatorPanel({
             aria-label="Projected 4-hour indoor PM2.5 concentration curve"
             onMouseLeave={() => setHoveredMinute(null)}
             onMouseMove={(e) => {
-              const rect = e.currentTarget.getBoundingClientRect()
-              const relX = ((e.clientX - rect.left) / rect.width) * svgW
-              const min = ((relX - padL) / plotW) * 240
+              const svg = e.currentTarget
+              const ctm = svg.getScreenCTM()
+              let svgX: number
+              if (ctm) {
+                const pt = svg.createSVGPoint()
+                pt.x = e.clientX
+                pt.y = e.clientY
+                svgX = pt.matrixTransform(ctm.inverse()).x
+              } else {
+                const rect = svg.getBoundingClientRect()
+                svgX = ((e.clientX - rect.left) / rect.width) * svgW
+              }
+              const min = ((svgX - padL) / plotW) * 240
               if (min >= 0 && min <= 240) {
                 setHoveredMinute(min)
               } else {
