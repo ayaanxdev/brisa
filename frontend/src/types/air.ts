@@ -1,0 +1,132 @@
+export interface Coordinates {
+  lat: number
+  lon: number
+}
+
+export type SourceType = 'live_fused' | 'regional_estimate' | 'unavailable'
+
+export interface WindInfo {
+  speed_ms: number | null
+  from_deg: number | null
+  temperature_c: number | null
+}
+
+export interface AqiInfo {
+  india_naqi: number | null
+  india_category: string | null
+  india_prominent_pollutant: string | null
+  india_official_compliant: boolean
+  estimated_grap_stage: string | null
+  us_epa_aqi: number | null
+  us_epa_category: string
+}
+
+export interface UsedStation {
+  station_id: string
+  station_name: string
+  distance_km: number
+  age_hours: number
+  pm25_ug_m3: number
+  weight: number
+  weight_share: number
+  lat?: number
+  lon?: number
+}
+
+export interface ExcludedStation {
+  station_id: string
+  station_name: string
+  distance_km: number
+  age_hours: number
+  reason: string
+  pm25_ug_m3?: number
+  lat?: number
+  lon?: number
+}
+
+export interface SpikeRejection {
+  station_id: string
+  station_name: string
+  distance_km: number
+  pm25_ug_m3: number
+  median_pm25: number
+  reason: string
+  age_hours?: number
+  lat?: number
+  lon?: number
+}
+
+export interface ProvenanceInfo {
+  used_stations: UsedStation[]
+  excluded_stations: ExcludedStation[]
+  spike_rejections: SpikeRejection[]
+}
+
+export interface ThermalHotspotsSummary {
+  count_50km: number
+  upwind_count: number
+  nearest_km: number | null
+  max_frp_mw: number | null
+}
+
+export interface CurrentAirResponse {
+  coordinates: Coordinates
+  source_type: SourceType
+  cache_hit: boolean
+  pm25_ug_m3: number | null
+  pm25_uncertainty_ug_m3: number | null
+  wind: WindInfo
+  aqi: AqiInfo
+  provenance: ProvenanceInfo
+  thermal_hotspots: ThermalHotspotsSummary
+}
+
+export interface HotspotItem {
+  longitude: number
+  latitude: number
+  brightness: number | null
+  frp: number | null
+  confidence: string | null
+  acq_date: string | null
+  acq_time: string | null
+  satellite: string | null
+  distance_km: number
+  bearing_from_target_deg: number
+  is_upwind: boolean
+}
+
+export interface HotspotsResponse {
+  coordinates: Coordinates
+  radius_km: number
+  days: number
+  count: number
+  hotspots: HotspotItem[]
+}
+
+export interface HealthResponse {
+  status: string
+  service: string
+  phase: string
+}
+
+export type DataSourceMode = 'auto' | 'live' | 'sample'
+
+export interface EndpointTelemetry {
+  endpoint: string
+  method: 'GET'
+  status: 'live' | 'sample' | 'error'
+  httpStatus: number | null
+  latencyMs: number
+  cacheHit: boolean | null
+  timestamp: string
+  error?: string
+}
+
+export interface CityPreset {
+  id: 'bengaluru' | 'delhi'
+  name: string
+  subtitle: string
+  lat: number
+  lon: number
+  zoom: number
+}

@@ -1,0 +1,296 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import {
+  Ban,
+  Check,
+  Crosshair,
+  Flame,
+  MapPin,
+  RefreshCw,
+  Terminal,
+  Wind,
+} from 'lucide-react'
+import { AirTelemetryPanel } from './components/AirTelemetryPanel'
+import { BrisaMap } from './components/BrisaMap'
+import { EvalLabDrawer } from './components/EvalLabDrawer'
+import { CITY_PRESETS } from './data/samples'
+import { queryBrisaLocation } from './lib/api'
+import type {
+  CurrentAirResponse,
+  DataSourceMode,
+  EndpointTelemetry,
+  HealthResponse,
+  HotspotsResponse,
+} from './types/air'
+
+export function App() {
+  const defaultCity = CITY_PRESETS[0]
+  const [target, setTarget] = useState<{
+    lat: number
+    lon: number
+    zoom?: number
+  }>({
+    lat: defaultCity.lat,
+    lon: defaultCity.lon,
+    zoom: defaultCity.zoom,
+  })
+  const [mode, setMode] = useState<DataSourceMode>('auto')
+  const [drawerOpen, setDrawerOpen] = useState(false)
+  const [panelCollapsed, setPanelCollapsed] = useState(false)
+  const [copiedCoords, setCopiedCoords] = useState(false)
+  const [mapStyleStatus, setMapStyleStatus] = useState<'openfreemap' | 'fallback'>(
+    'openfreemap',
+  )
+
+  const [health, setHealth] = useState<HealthResponse | null>(null)
+  const [air, setAir] = useState<CurrentAirResponse | null>(null)
+  const [hotspots, setHotspots] = useState<HotspotsResponse | null>(null)
+  const [telemetries, setTelemetries] = useState<EndpointTelemetry[]>([])
+  const [isSampleFallback, setIsSampleFallback] = useState(false)
+  const [liveError, setLiveError] = useState<string | null>(null)
+  const [loading, setLoading] = useState(false)
+  const abortRef = useRef<AbortController | null>(null)
+
+  const runQuery = useCallback(
+    async (lat: number, lon: number, activeMode: DataSourceMode) => {
+      abortRef.current?.abort()
+      const controller = new AbortController()
+      abortRef.current = controller
+      setLoading(true)
+      try {
+        const res = await queryBrisaLocation(
+          lat,
+          lon,
+          activeMode,
+          controller.signal,
+        )
+        if (controller.signal.aborted) return
+        setHealth(res.health)
+        setAir(res.air)
+        setHotspots(res.hotspots)
+        setTelemetries(res.telemetries)
+        setIsSampleFallback(res.isSampleFallback)
+        setLiveError(res.liveError)
+      } catch (err) {
+        if (controller.signal.aborted) return
+        setHealth(null)
+        setAir(null)
+        setHotspots(null)
+        setTelemetries([])
+        setIsSampleFallback(false)
+        setLiveError(err instanceof Error ? err.message : 'Request failed')
+      } finally {
+        if (!controller.signal.aborted) {
+          setLoading(false)
+        }
+      }
+    },
+    [],
+  )
+
+  useEffect(() => {
+    void runQuery(target.lat, target.lon, mode)
+  }, [target.lat, target.lon, mode, runQuery])
+
+  const handleSelectCity = (cityId: 'bengaluru' | 'delhi') => {
+    const preset = CITY_PRESETS.find((c) => c.id === cityId)
+    if (!preset) return
+    setTarget({ lat: preset.lat, lon: preset.lon, zoom: preset.zoom })
+  }
+
+  const handleMapClick = useCallback((lat: number, lon: number) => {
+    setTarget({
+      lat: Number(lat.toFixed(4)),
+      lon: Number(lon.toFixed(4)),
+    })
+  }, [])
+
+  const handleCopyCoords = async () => {
+    try {
+      await navigator.clipboard.writeText(
+        `${target.lat.toFixed(4)}, ${target.lon.toFixed(4)}`,
+      )
+      setCopiedCoords(true)
+      window.setTimeout(() => setCopiedCoords(false), 1400)
+    } catch {
+      // Clipboard may be unavailable
+    }
+  }
+
+  const primaryLatency = telemetries[0]?.latencyMs
+
+  return (
+    <main className="relative h-screen w-screen overflow-hidden select-none">
+      {/* Full-bleed MapLibre GL JS Canvas */}
+      <BrisaMap
+        target={target}
+        air={air}
+        hotspots={hotspots?.hotspots ?? []}
+        drawerOpen={drawerOpen}
+        panelCollapsed={panelCollapsed}
+        onSelectCoord={handleMapClick}
+        onMapStyleStatus={setMapStyleStatus}
+      />
+
+      {/* Non-overlapping Spatial Shell: Top bar + flexible panels row */}
+      <div className="pointer-events-none fixed inset-0 z-10 flex flex-col gap-3 p-4">
+        {/* Top Floating Spatial Pill Bar */}
+        <header className="flex shrink-0 flex-wrap items-center justify-between gap-3">
+          <div className="glass-pill pointer-events-auto flex items-center gap-3 rounded-full px-4 py-1.5">
+            <div className="flex items-center gap-2">
+              <span className="flex h-7 w-7 items-center justify-center rounded-full bg-sky-500/20 text-sky-300 border border-sky-400/40">
+                <Wind className="h-3.5 w-3.5" />
+              </span>
+              <h1 className="text-sm font-semibold tracking-tight text-white">
+                Brisa
+              </h1>
+            </div>
+
+            <div className="h-4 w-px bg-white/12" />
+
+            {/* Quick Jump City Pills */}
+            <nav className="flex items-center gap-1" aria-label="City presets">
+              {CITY_PRESETS.map((city) => {
+                const isNear =
+                  Math.abs(target.lat - city.lat) < 0.08 &&
+                  Math.abs(target.lon - city.lon) < 0.08
+                return (
+                  <button
+                    key={city.id}
+                    type="button"
+                    onClick={() => handleSelectCity(city.id)}
+                    className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium transition-colors ${
+                      isNear
+                        ? 'bg-sky-500/25 text-sky-100 border border-sky-400/45'
+                        : 'text-slate-200 hover:bg-white/[0.08] hover:text-white'
+                    }`}
+                  >
+                    <MapPin className="h-3 w-3" />
+                    {city.name}
+                  </button>
+                )
+              })}
+            </nav>
+
+            <div className="hidden h-4 w-px bg-white/12 sm:block" />
+
+            <button
+              type="button"
+              onClick={handleCopyCoords}
+              title="Copy queried coordinates"
+              className="hidden items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] text-slate-200 tabular-nums transition-colors hover:bg-white/[0.08] sm:inline-flex"
+            >
+              {copiedCoords ? (
+                <Check className="h-3.5 w-3.5 text-emerald-400" />
+              ) : (
+                <Crosshair className="h-3.5 w-3.5 text-sky-400" />
+              )}
+              <span>
+                {target.lat.toFixed(4)}, {target.lon.toFixed(4)}
+              </span>
+            </button>
+          </div>
+
+          {/* Right Controls: Refresh & Collapsible API & Eval Lab */}
+          <div className="pointer-events-auto flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void runQuery(target.lat, target.lon, mode)}
+              className="glass-pill flex h-9 w-9 items-center justify-center rounded-full text-slate-100 transition-colors hover:bg-white/10 hover:text-white"
+              aria-label="Refresh air quality query"
+              title="Refresh air quality query"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`}
+              />
+            </button>
+
+            <button
+              type="button"
+              aria-expanded={drawerOpen}
+              onClick={() => setDrawerOpen((prev) => !prev)}
+              className={`glass-pill inline-flex items-center gap-2 rounded-full px-4 py-1.5 text-xs font-medium transition-colors ${
+                drawerOpen
+                  ? 'border-sky-400/50 bg-sky-500/22 text-sky-100'
+                  : 'text-slate-100 hover:bg-white/10 hover:text-white'
+              }`}
+            >
+              <Terminal className="h-3.5 w-3.5 text-sky-400" />
+              <span>API & Eval Lab</span>
+              <span
+                className={`rounded-full px-2 py-0.5 text-[10px] font-semibold tabular-nums ${
+                  isSampleFallback
+                    ? 'bg-amber-400/22 text-amber-100'
+                    : 'bg-emerald-400/22 text-emerald-200'
+                }`}
+              >
+                {isSampleFallback
+                  ? 'Sample'
+                  : primaryLatency != null
+                    ? `${primaryLatency}ms`
+                    : 'Live'}
+              </span>
+            </button>
+          </div>
+        </header>
+
+        {/* Panels Row: Left Telemetry + Right Eval Lab (responsive non-overlapping) */}
+        <div className="relative flex min-h-0 flex-1 items-start justify-between gap-4">
+          <div
+            className={`h-full min-h-0 flex-col items-start ${
+              drawerOpen ? 'hidden lg:flex' : 'flex'
+            }`}
+          >
+            <AirTelemetryPanel
+              air={air}
+              hotspots={hotspots?.hotspots ?? []}
+              loading={loading}
+              isSampleFallback={isSampleFallback}
+              collapsed={panelCollapsed}
+              onToggleCollapse={() => setPanelCollapsed((prev) => !prev)}
+            />
+          </div>
+
+          <div className="ml-auto flex h-full min-h-0 flex-col items-end justify-between">
+            <EvalLabDrawer
+              open={drawerOpen}
+              onClose={() => setDrawerOpen(false)}
+              mode={mode}
+              onModeChange={setMode}
+              isSampleFallback={isSampleFallback}
+              mapStyleStatus={mapStyleStatus}
+              telemetries={telemetries}
+              health={health}
+              air={air}
+              hotspots={hotspots}
+              liveError={liveError}
+            />
+
+            {/* Minimal Spatial Legend Pill (bottom-right above attribution, hidden when drawer open) */}
+            {!drawerOpen && (
+              <div className="glass-pill mt-auto mb-10 mr-10 hidden items-center gap-3 rounded-full px-3.5 py-1.5 text-[11px] text-slate-200 xl:inline-flex">
+                <span className="inline-flex items-center gap-1.5">
+                  <Wind className="h-3 w-3 text-sky-300" />
+                  Upwind ±60°
+                </span>
+                <span className="h-3 w-px bg-white/12" />
+                <span className="inline-flex items-center gap-1.5">
+                  <Ban className="h-3 w-3 text-rose-400" />
+                  Spike / &gt;6h Stale
+                </span>
+                <span className="h-3 w-px bg-white/12" />
+                <span className="inline-flex items-center gap-1.5">
+                  <Flame className="h-3 w-3 text-amber-300" />
+                  FIRMS Plume
+                </span>
+                <span className="h-3 w-px bg-white/12" />
+                <span className="text-slate-300">Click map to query</span>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </main>
+  )
+}
+
+export default App

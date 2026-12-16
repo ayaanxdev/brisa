@@ -1,0 +1,1 @@
+{"root":["./src/app.tsx","./src/main.tsx","./src/vite-env.d.ts","./src/components/airtelemetrypanel.tsx","./src/components/brisamap.tsx","./src/components/evallabdrawer.tsx","./src/data/samples.ts","./src/lib/api.ts","./src/lib/aqitheme.ts","./src/lib/geo.ts","./src/types/air.ts"],"version":"5.9.3"}

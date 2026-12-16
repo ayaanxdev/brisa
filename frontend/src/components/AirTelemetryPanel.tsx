@@ -1,0 +1,517 @@
+import {
+  Activity,
+  Ban,
+  ChevronUp,
+  Flame,
+  Gauge,
+  Navigation2,
+  ShieldAlert,
+  Thermometer,
+  Wind,
+} from 'lucide-react'
+import {
+  Bar,
+  BarChart,
+  Cell,
+  LabelList,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts'
+import type { CurrentAirResponse, HotspotItem } from '../types/air'
+import {
+  formatRejectionReason,
+  formatSourceLabel,
+  getNaqiTone,
+} from '../lib/aqiTheme'
+import { compassLabel, isWithinUpwindCone } from '../lib/geo'
+
+interface AirTelemetryPanelProps {
+  air: CurrentAirResponse | null
+  hotspots: HotspotItem[]
+  loading: boolean
+  isSampleFallback: boolean
+  collapsed: boolean
+  onToggleCollapse: () => void
+}
+
+export function AirTelemetryPanel({
+  air,
+  hotspots,
+  loading,
+  isSampleFallback,
+  collapsed,
+  onToggleCollapse,
+}: AirTelemetryPanelProps) {
+  const tone = getNaqiTone(air?.aqi.india_naqi ?? null)
+  const windFrom = air?.wind.from_deg ?? null
+  const windToward = windFrom != null ? (windFrom + 180) % 360 : null
+
+  const usedStations = air?.provenance.used_stations ?? []
+  const excludedStations = air?.provenance.excluded_stations ?? []
+  const spikeRejections = air?.provenance.spike_rejections ?? []
+
+  const chartData = usedStations.slice(0, 6).map((s) => {
+    const upwind =
+      s.lat != null && s.lon != null && air
+        ? isWithinUpwindCone(
+            air.coordinates.lat,
+            air.coordinates.lon,
+            s.lat,
+            s.lon,
+            windFrom,
+            60,
+          )
+        : false
+    return {
+      name:
+        s.station_name.length > 15
+          ? `${s.station_name.slice(0, 14)}…`
+          : s.station_name,
+      fullName: s.station_name,
+      sharePct: Number((s.weight_share * 100).toFixed(1)),
+      pm25: s.pm25_ug_m3,
+      upwind,
+    }
+  })
+
+  const upwindHotspots = hotspots.filter((h) =>
+    air
+      ? isWithinUpwindCone(
+          air.coordinates.lat,
+          air.coordinates.lon,
+          h.latitude,
+          h.longitude,
+          windFrom,
+          60,
+        )
+      : h.is_upwind,
+  )
+
+  if (collapsed) {
+    return (
+      <button
+        type="button"
+        onClick={onToggleCollapse}
+        className="glass-pill pointer-events-auto inline-flex items-center gap-3 rounded-full px-4 py-2 text-xs text-slate-100 transition-colors hover:bg-white/10"
+        aria-label="Expand air quality telemetry panel"
+      >
+        <span
+          className="h-2.5 w-2.5 rounded-full"
+          style={{ backgroundColor: tone.accent }}
+        />
+        <span className="font-semibold tabular-nums">
+          {air?.pm25_ug_m3 != null ? `${air.pm25_ug_m3.toFixed(1)} µg/m³` : '--'}
+        </span>
+        <span className="text-slate-300 tabular-nums">
+          NAQI {air?.aqi.india_naqi ?? '--'}
+        </span>
+        <ChevronUp className="h-3.5 w-3.5 rotate-180 text-slate-300" />
+      </button>
+    )
+  }
+
+  const isInitialSkeleton = air == null && loading
+
+  return (
+    <aside
+      aria-label="Air quality telemetry and provenance"
+      className="glass-panel brisa-scroll pointer-events-auto flex max-h-full w-full max-w-[390px] flex-col overflow-y-auto rounded-3xl px-5 py-4 text-slate-100"
+    >
+      {/* Header status strip */}
+      <div className="flex items-center justify-between gap-2 pb-3 border-b border-white/[0.08]">
+        <div className="flex items-center gap-2 text-xs text-slate-300">
+          <Activity className="h-3.5 w-3.5 text-sky-400" />
+          <span className="font-medium tracking-wider uppercase text-[10px] text-slate-300">
+            {air
+              ? formatSourceLabel(air.source_type)
+              : loading
+                ? 'Querying'
+                : 'Unavailable'}
+          </span>
+          {isSampleFallback && (
+            <span className="rounded-full border border-amber-400/40 bg-amber-400/14 px-2 py-0.5 text-[10px] font-medium text-amber-200">
+              Sample Fallback
+            </span>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2">
+          <span className="tabular-nums text-[11px] text-slate-300">
+            {loading
+              ? 'Syncing…'
+              : air
+                ? `${air.coordinates.lat.toFixed(4)}, ${air.coordinates.lon.toFixed(4)}`
+                : '--'}
+          </span>
+          <button
+            type="button"
+            onClick={onToggleCollapse}
+            className="rounded-full p-1 text-slate-400 transition-colors hover:bg-white/10 hover:text-white lg:hidden"
+            aria-label="Collapse telemetry panel"
+          >
+            <ChevronUp className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </div>
+
+      {/* Hero PM2.5 + Uncertainty */}
+      <div className="py-4 border-b border-white/[0.08]">
+        {isInitialSkeleton ? (
+          <div className="animate-pulse space-y-3 py-1">
+            <div className="h-3 w-24 rounded bg-white/10" />
+            <div className="h-11 w-40 rounded-lg bg-white/10" />
+            <div className="h-12 w-full rounded-xl bg-white/[0.06]" />
+          </div>
+        ) : (
+          <>
+            <div className="flex items-baseline justify-between gap-4">
+              <div>
+                <div className="text-[11px] font-medium uppercase tracking-[0.14em] text-slate-300">
+                  Fused PM2.5
+                </div>
+                <div className="mt-1 flex items-baseline gap-2 tabular-nums">
+                  <span
+                    className="text-5xl font-light tracking-tight"
+                    style={{ color: tone.accent }}
+                  >
+                    {air?.pm25_ug_m3 != null
+                      ? air.pm25_ug_m3.toFixed(1)
+                      : '--'}
+                  </span>
+                  <span className="text-sm text-slate-300">µg/m³</span>
+                </div>
+              </div>
+
+              <div className="text-right tabular-nums">
+                <div className="text-[10px] uppercase tracking-wider text-slate-300">
+                  Uncertainty
+                </div>
+                <div className="mt-1 text-lg font-medium text-slate-100">
+                  {air?.pm25_uncertainty_ug_m3 != null
+                    ? `±${air.pm25_uncertainty_ug_m3.toFixed(1)}`
+                    : '--'}
+                </div>
+                <div className="text-[10px] text-slate-400">IDW + spread</div>
+              </div>
+            </div>
+
+            {/* Dual Index: India NAQI & US EPA AQI */}
+            <div className="mt-4 flex items-stretch justify-between gap-4 pt-3.5 border-t border-white/[0.07]">
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-slate-300">
+                  <Gauge className="h-3 w-3 text-slate-300" />
+                  <span>India NAQI</span>
+                </div>
+                <div className="mt-1 flex items-baseline gap-2 tabular-nums">
+                  <span className="text-2xl font-semibold text-white">
+                    {air?.aqi.india_naqi ?? '--'}
+                  </span>
+                  <span className={`truncate text-xs font-medium ${tone.text}`}>
+                    {air?.aqi.india_category ?? 'Unavailable'}
+                  </span>
+                </div>
+                <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] text-slate-300">
+                  <span>{air?.aqi.india_prominent_pollutant ?? 'PM2.5'}</span>
+                  <span aria-hidden="true">·</span>
+                  <span>
+                    {air?.aqi.india_official_compliant
+                      ? 'CPCB 3+ compliant'
+                      : 'Partial index'}
+                  </span>
+                </div>
+              </div>
+
+              <div className="w-px bg-white/[0.08]" />
+
+              <div className="min-w-0 flex-1 text-right">
+                <div className="text-[10px] uppercase tracking-wider text-slate-300">
+                  US EPA AQI (2024)
+                </div>
+                <div className="mt-1 flex items-baseline justify-end gap-2 tabular-nums">
+                  <span className="text-2xl font-semibold text-white">
+                    {air?.aqi.us_epa_aqi ?? '--'}
+                  </span>
+                </div>
+                <div className="mt-0.5 truncate text-[10px] text-slate-300">
+                  {air?.aqi.us_epa_category ?? 'Unavailable'}
+                </div>
+              </div>
+            </div>
+
+            {air?.aqi.estimated_grap_stage &&
+              air.aqi.estimated_grap_stage !== 'None' && (
+                <div className="mt-3.5 flex items-center gap-2 rounded-2xl border border-rose-400/35 bg-rose-500/12 px-3 py-2 text-xs text-rose-100">
+                  <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-rose-300" />
+                  <span className="font-medium">
+                    Est. GRAP: {air.aqi.estimated_grap_stage}
+                  </span>
+                </div>
+              )}
+          </>
+        )}
+      </div>
+
+      {/* Atmospheric Wind & NASA FIRMS Thermal Summary */}
+      <div className="py-3.5 border-b border-white/[0.08] space-y-2">
+        <div className="flex items-center justify-between text-xs tabular-nums">
+          <div className="flex items-center gap-2 text-slate-200">
+            <Wind className="h-3.5 w-3.5 text-sky-400" />
+            <span>
+              {air?.wind.speed_ms != null
+                ? `${air.wind.speed_ms.toFixed(1)} m/s`
+                : '-- m/s'}
+            </span>
+            <span className="text-slate-400" aria-hidden="true">
+              ·
+            </span>
+            <span className="inline-flex items-center gap-1 text-slate-200">
+              <Navigation2
+                className="h-3 w-3 text-sky-300 transition-transform duration-300"
+                style={{
+                  transform: `rotate(${windToward ?? 0}deg)`,
+                }}
+              />
+              From {compassLabel(windFrom)} (
+              {windFrom != null ? `${Math.round(windFrom)}°` : '--'})
+            </span>
+          </div>
+          <div className="flex items-center gap-1 text-slate-200">
+            <Thermometer className="h-3.5 w-3.5 text-slate-300" />
+            <span>
+              {air?.wind.temperature_c != null
+                ? `${air.wind.temperature_c.toFixed(1)}°C`
+                : '--'}
+            </span>
+          </div>
+        </div>
+
+        <div className="flex items-center justify-between text-xs tabular-nums">
+          <div className="flex items-center gap-2 text-slate-200">
+            <Flame className="h-3.5 w-3.5 text-amber-400" />
+            <span>
+              {air?.thermal_hotspots.count_50km ?? hotspots.length} hotspots
+              (50 km)
+            </span>
+          </div>
+          <div className="flex items-center gap-2 text-[11px] text-slate-300">
+            <span
+              className={
+                upwindHotspots.length > 0 ? 'text-rose-300 font-medium' : ''
+              }
+            >
+              {air?.thermal_hotspots.upwind_count ?? upwindHotspots.length}{' '}
+              upwind
+            </span>
+            <span aria-hidden="true">·</span>
+            <span>
+              {air?.thermal_hotspots.max_frp_mw != null
+                ? `${air.thermal_hotspots.max_frp_mw} MW peak`
+                : 'No active FRP'}
+            </span>
+          </div>
+        </div>
+      </div>
+
+      {/* Wind-Aware IDW Provenance & Station Weights */}
+      <div className="pt-5">
+        <div className="mb-2 flex items-center justify-between">
+          <h2 className="text-[11px] font-semibold uppercase tracking-[0.12em] text-slate-300">
+            Station Weight Provenance
+          </h2>
+          <span className="tabular-nums text-[11px] text-slate-300">
+            {usedStations.length} active ·{' '}
+            {excludedStations.length + spikeRejections.length} filtered
+          </span>
+        </div>
+
+        {chartData.length > 0 && (
+          <div className="mb-3 space-y-1.5">
+            <div className="flex items-center gap-3 text-[10px] text-slate-300">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2 w-2 rounded-full bg-sky-400" />
+                Upwind ±60°
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2 w-2 rounded-full bg-teal-400/80" />
+                Crosswind / Downwind
+              </span>
+            </div>
+
+            <div className="h-32 w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart
+                  data={chartData}
+                  layout="vertical"
+                  margin={{ top: 2, right: 36, left: 0, bottom: 2 }}
+                >
+                  <XAxis type="number" hide domain={[0, 100]} />
+                  <YAxis
+                    type="category"
+                    dataKey="name"
+                    width={108}
+                    tick={{ fill: '#cbd5e1', fontSize: 10 }}
+                    axisLine={false}
+                    tickLine={false}
+                  />
+                  <Tooltip
+                    cursor={{ fill: 'rgba(255,255,255,0.05)' }}
+                    contentStyle={{
+                      backgroundColor: 'rgba(9, 13, 22, 0.95)',
+                      border: '1px solid rgba(255,255,255,0.14)',
+                      borderRadius: '12px',
+                      fontSize: '11px',
+                      color: '#f1f5f9',
+                    }}
+                    formatter={(value: number, _name, item) => [
+                      `${value}% (${item.payload.pm25} µg/m³)`,
+                      item.payload.fullName,
+                    ]}
+                    labelFormatter={() => ''}
+                  />
+                  <Bar dataKey="sharePct" radius={[0, 6, 6, 0]} barSize={10}>
+                    {chartData.map((entry, idx) => (
+                      <Cell
+                        key={idx}
+                        fill={entry.upwind ? '#38bdf8' : '#2dd4bf'}
+                        fillOpacity={entry.upwind ? 0.92 : 0.7}
+                      />
+                    ))}
+                    <LabelList
+                      dataKey="sharePct"
+                      position="right"
+                      formatter={(val: number) => `${val}%`}
+                      style={{
+                        fill: '#cbd5e1',
+                        fontSize: 10,
+                        fontVariantNumeric: 'tabular-nums',
+                      }}
+                    />
+                  </Bar>
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </div>
+        )}
+
+        {/* Active contributing stations + crossed-out exclusions */}
+        <div className="space-y-1">
+          {usedStations.map((s) => {
+            const upwind =
+              s.lat != null && s.lon != null && air
+                ? isWithinUpwindCone(
+                    air.coordinates.lat,
+                    air.coordinates.lon,
+                    s.lat,
+                    s.lon,
+                    windFrom,
+                    60,
+                  )
+                : false
+            return (
+              <div
+                key={s.station_id}
+                className="flex items-center justify-between gap-2 py-1.5 text-xs border-b border-white/[0.05] last:border-none"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5">
+                    <span className="truncate font-medium text-slate-100">
+                      {s.station_name}
+                    </span>
+                    {upwind && (
+                      <span className="shrink-0 rounded-full border border-sky-400/45 bg-sky-400/15 px-1.5 py-0.5 text-[9px] font-semibold tracking-wider text-sky-200">
+                        UPWIND
+                      </span>
+                    )}
+                  </div>
+                  <div className="tabular-nums text-[10px] text-slate-400">
+                    {s.distance_km.toFixed(1)} km · {s.age_hours.toFixed(1)}h
+                    ago · w={s.weight.toFixed(4)}
+                  </div>
+                </div>
+                <div className="shrink-0 text-right tabular-nums">
+                  <div className="font-semibold text-white">
+                    {s.pm25_ug_m3.toFixed(1)}
+                  </div>
+                  <div className="text-[10px] font-medium text-sky-300">
+                    {(s.weight_share * 100).toFixed(1)}%
+                  </div>
+                </div>
+              </div>
+            )
+          })}
+
+          {spikeRejections.map((s) => (
+            <div
+              key={s.station_id}
+              className="flex items-center justify-between gap-2 py-1.5 text-xs text-rose-200/90 border-b border-white/[0.05] last:border-none"
+            >
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5">
+                  <Ban className="h-3 w-3 shrink-0 text-rose-400" />
+                  <span className="truncate line-through decoration-rose-400">
+                    {s.station_name}
+                  </span>
+                </div>
+                <div className="text-[10px] text-rose-200/80">
+                  {formatRejectionReason(s.reason)} · {s.distance_km.toFixed(1)}
+                  km
+                </div>
+              </div>
+              <div className="shrink-0 text-right tabular-nums">
+                <div className="line-through decoration-rose-400 text-rose-200">
+                  {s.pm25_ug_m3.toFixed(1)}
+                </div>
+                <div className="text-[9px] font-semibold uppercase tracking-wider text-rose-300">
+                  Spike
+                </div>
+              </div>
+            </div>
+          ))}
+
+          {excludedStations.map((s) => (
+            <div
+              key={s.station_id}
+              className="flex items-center justify-between gap-2 py-1.5 text-xs text-slate-300 border-b border-white/[0.05] last:border-none"
+            >
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5">
+                  <Ban className="h-3 w-3 shrink-0 text-slate-400" />
+                  <span className="truncate line-through decoration-slate-400">
+                    {s.station_name}
+                  </span>
+                </div>
+                <div className="tabular-nums text-[10px] text-slate-400">
+                  {formatRejectionReason(s.reason)} · {s.age_hours.toFixed(1)}h
+                  old
+                </div>
+              </div>
+              <div className="shrink-0 text-[9px] font-semibold uppercase tracking-wider text-slate-400">
+                Excluded
+              </div>
+            </div>
+          ))}
+
+          {!isInitialSkeleton && air == null && (
+            <div className="py-2 text-xs text-rose-200/90">
+              Live telemetry unavailable. Start the backend or switch to Auto
+              or Sample Fallback.
+            </div>
+          )}
+
+          {air != null &&
+            usedStations.length === 0 &&
+            excludedStations.length === 0 &&
+            spikeRejections.length === 0 && (
+              <div className="py-2 text-xs text-slate-300">
+                {air.source_type === 'regional_estimate'
+                  ? 'No nearby OpenAQ ground stations within 25 km; using Open-Meteo regional estimate.'
+                  : 'No nearby OpenAQ ground stations or regional PM2.5 estimate available.'}
+              </div>
+            )}
+        </div>
+      </div>
+    </aside>
+  )
+}
