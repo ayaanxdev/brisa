@@ -44,6 +44,22 @@ const AIR_TIMEOUT_MS = 10_000
 const ADVISORY_TIMEOUT_MS = 10_000
 const HOTSPOTS_TIMEOUT_MS = 8_000
 const HEALTH_TIMEOUT_MS = 3_000
+const WARMUP_HEALTH_TIMEOUT_MS = 45_000
+
+export async function pingBackendHealth(
+  signal?: AbortSignal,
+): Promise<HealthResponse | null> {
+  try {
+    const { data } = await fetchJsonWithTiming<HealthResponse>(
+      '/health',
+      WARMUP_HEALTH_TIMEOUT_MS,
+      signal,
+    )
+    return data
+  } catch {
+    return null
+  }
+}
 
 async function fetchJsonWithTiming<T>(
   path: string,
@@ -579,6 +595,8 @@ export async function queryAirAdvisory(
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           language,
+          lat: air.coordinates.lat,
+          lon: air.coordinates.lon,
           pm25_ug_m3: air.pm25_ug_m3,
           india_naqi: air.aqi.india_naqi,
           india_category: air.aqi.india_category,

@@ -19,6 +19,7 @@ import { BRAND } from './config/brand'
 import { VERIFIED_CLAINGUARD_EVAL_SUMMARY } from './data/claimguardEval'
 import { CITY_PRESETS, CRISIS_PRESETS } from './data/samples'
 import {
+  pingBackendHealth,
   queryAirAdvisory,
   queryBrisaLocation,
   queryClaimGuardEvalSummary,
@@ -87,6 +88,9 @@ export function App() {
   const [isSampleFallback, setIsSampleFallback] = useState(false)
   const [liveError, setLiveError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
+  const [wakingApi, setWakingApi] = useState(false)
+  const [backendReady, setBackendReady] = useState(false)
+  const warmupRetriedRef = useRef(false)
   const [evalSummary, setEvalSummary] = useState<ClaimGuardEvalSummary>(
     VERIFIED_CLAINGUARD_EVAL_SUMMARY,
   )
@@ -133,12 +137,13 @@ export function App() {
         setLiveError(res.liveError)
       } catch (err) {
         if (controller.signal.aborted) return
+        const message = err instanceof Error ? err.message : 'Request failed'
         setHealth(null)
         setAir(null)
         setHotspots(null)
         setTelemetries([])
         setIsSampleFallback(false)
-        setLiveError(err instanceof Error ? err.message : 'Request failed')
+        setLiveError(message)
       } finally {
         if (!controller.signal.aborted) {
           setLoading(false)
@@ -147,6 +152,53 @@ export function App() {
     },
     [],
   )
+
+  useEffect(() => {
+    const controller = new AbortController()
+    void pingBackendHealth(controller.signal).then((res) => {
+      if (!controller.signal.aborted && res?.status === 'ok') {
+        setBackendReady(true)
+      }
+    })
+    return () => controller.abort()
+  }, [])
+
+  useEffect(() => {
+    if (
+      !backendReady ||
+      warmupRetriedRef.current ||
+      loading ||
+      mode === 'sample' ||
+      activePresetId !== null
+    ) {
+      return
+    }
+    if (liveError !== null || isSampleFallback) {
+      warmupRetriedRef.current = true
+      void runQuery(target.lat, target.lon, mode, null)
+    }
+  }, [
+    backendReady,
+    loading,
+    mode,
+    activePresetId,
+    liveError,
+    isSampleFallback,
+    target.lat,
+    target.lon,
+    runQuery,
+  ])
+
+  useEffect(() => {
+    if (!loading || mode === 'sample') {
+      setWakingApi(false)
+      return
+    }
+    const timerId = window.setTimeout(() => {
+      setWakingApi(true)
+    }, 3_000)
+    return () => window.clearTimeout(timerId)
+  }, [loading, mode])
 
   useEffect(() => {
     void runQuery(target.lat, target.lon, mode, activePresetId)
@@ -232,6 +284,7 @@ export function App() {
   const handleModeChange = (nextMode: DataSourceMode) => {
     if (nextMode !== 'sample') {
       setActivePresetId(null)
+      setIsSampleFallback(false)
     }
     setMode(nextMode)
   }
@@ -484,6 +537,19 @@ export function App() {
             </button>
           </div>
         </header>
+
+        {wakingApi && mode !== 'sample' && (
+          <div className="pointer-events-none flex justify-center">
+            <div
+              role="status"
+              aria-live="polite"
+              className="glass-pill inline-flex items-center gap-2 rounded-full px-3.5 py-1 text-[11px] font-medium text-sky-100"
+            >
+              <span className="h-1.5 w-1.5 rounded-full bg-sky-400 animate-pulse" />
+              <span>Waking live API...</span>
+            </div>
+          </div>
+        )}
 
         {/* Panels Row: Left Telemetry + Right Eval/Exposure Drawer (responsive non-overlapping) */}
         <div className="relative flex min-h-0 flex-1 items-start justify-between gap-4">

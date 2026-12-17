@@ -3,12 +3,45 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Generator
 from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from app.config import settings
 
 _MEMORY_URI = "file:brisa_memory?mode=memory&cache=shared"
 _memory_anchor: sqlite3.Connection | None = None
+_CACHE_TABLES = frozenset(
+    {
+        "open_meteo_snapshots",
+        "openaq_station_cache",
+        "firms_hotspot_cache",
+        "advisory_cache",
+    }
+)
+
+
+def prune_expired_cache_rows(
+    conn: sqlite3.Connection,
+    table_name: str,
+    *,
+    max_age_minutes: int,
+    now: datetime | None = None,
+) -> int:
+    """Delete expired rows from a known SQLite TTL cache table."""
+    if table_name not in _CACHE_TABLES:
+        raise ValueError(f"Unsupported cache table: {table_name!r}")
+    current = now if now is not None else datetime.now(UTC)
+    cutoff = (current - timedelta(minutes=max(1, max_age_minutes))).isoformat()
+    cur = conn.execute(
+        f"DELETE FROM {table_name} WHERE fetched_at < ?",
+        (cutoff,),
+    )
+    return cur.rowcount
+
+
+def grid_cell(lat: float, lon: float) -> tuple[float, float]:
+    """Snap coordinates to a ~1.1 km (2-decimal) spatial grid cell."""
+    return round(lat, 2) + 0.0, round(lon, 2) + 0.0
 
 
 def _resolve_sqlite_path() -> str:
@@ -46,9 +79,9 @@ def get_connection() -> sqlite3.Connection:
         check_same_thread=False,
     )
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout=5000;")
     conn.execute("PRAGMA journal_mode=WAL;")
     conn.execute("PRAGMA synchronous=NORMAL;")
-    conn.execute("PRAGMA busy_timeout=5000;")
     return conn
 
 
@@ -102,6 +135,20 @@ def init_db() -> None:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_firms_fetched_at "
             "ON firms_hotspot_cache(fetched_at);"
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS advisory_cache (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                cache_key TEXT NOT NULL UNIQUE,
+                payload_json TEXT NOT NULL,
+                fetched_at TEXT NOT NULL
+            );
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_advisory_fetched_at "
+            "ON advisory_cache(fetched_at);"
         )
         conn.commit()
     finally:

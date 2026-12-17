@@ -9,11 +9,27 @@ from typing import Any
 import httpx
 
 from app.config import settings
-from app.core.fusion import StationReading
-from app.db import db_session
+from app.core.fusion import StationReading, haversine_km
+from app.core.singleflight import singleflight
+from app.db import db_session, grid_cell, prune_expired_cache_rows
 
 OPENAQ_LOCATIONS_URL = "https://api.openaq.org/v3/locations"
 PM25_PARAMETER_ID = 2
+
+
+def _covering_bbox(lat: float, lon: float, radius_km: float) -> str | None:
+    """Build a covering OpenAQ bbox (west,south,east,north) around a 0.01° grid cell."""
+    if abs(lat) > 85.0:
+        return None
+    # 0.005° cell half-diagonal is ~0.79 km; +1.5 km safely covers the full 1.1 km cell.
+    covering_km = radius_km + 1.5
+    dlat = covering_km / 111.0
+    dlon = covering_km / (111.0 * math.cos(math.radians(lat)))
+    south, north = lat - dlat, lat + dlat
+    west, east = lon - dlon, lon + dlon
+    if south < -90.0 or north > 90.0 or west < -180.0 or east > 180.0:
+        return None
+    return f"{west:.4f},{south:.4f},{east:.4f},{north:.4f}"
 
 
 def _readings_from_payload(payload: str) -> list[StationReading]:
@@ -82,6 +98,8 @@ def _save_cached_readings(
     lat: float,
     lon: float,
     readings: list[StationReading],
+    *,
+    max_age_minutes: int = 15,
 ) -> None:
     now = datetime.now(UTC)
     payload = [
@@ -123,6 +141,12 @@ def _save_cached_readings(
                 json.dumps(payload),
                 now.isoformat(),
             ),
+        )
+        prune_expired_cache_rows(
+            conn,
+            "openaq_station_cache",
+            max_age_minutes=max_age_minutes,
+            now=now,
         )
 
 
@@ -216,13 +240,22 @@ async def _fetch_from_api(
     *,
     radius_km: float,
     limit: int,
+    use_bbox: bool = True,
 ) -> list[StationReading]:
-    params = {
-        "coordinates": f"{lat},{lon}",
-        "radius": min(max(round(radius_km * 1000), 1), 25000),
-        "parameters_id": PM25_PARAMETER_ID,
-        "limit": limit,
-    }
+    bbox = _covering_bbox(lat, lon, radius_km) if use_bbox else None
+    if bbox is not None:
+        params: dict[str, Any] = {
+            "bbox": bbox,
+            "parameters_id": PM25_PARAMETER_ID,
+            "limit": limit,
+        }
+    else:
+        params = {
+            "coordinates": f"{lat},{lon}",
+            "radius": min(max(round(radius_km * 1000), 1), 25000),
+            "parameters_id": PM25_PARAMETER_ID,
+            "limit": limit,
+        }
     headers = {"X-API-Key": settings.openaq_api_key}
     semaphore = asyncio.Semaphore(5)
     async with httpx.AsyncClient(timeout=15.0) as client:
@@ -272,22 +305,54 @@ async def fetch_nearby_pm25_stations(
     if not settings.openaq_api_key:
         return []
 
-    rounded_lat, rounded_lon = round(lat, 3), round(lon, 3)
-    radius = min(max(round(radius_km * 1000), 1), 25000)
-    cache_key = f"openaq:{rounded_lat}:{rounded_lon}:{radius}:{limit}"
+    clamped_radius_km = min(max(radius_km, 0.001), 25.0)
+    radius_m = min(max(round(clamped_radius_km * 1000), 1), 25000)
+    g_lat, g_lon = grid_cell(lat, lon)
+    use_bbox = _covering_bbox(g_lat, g_lon, clamped_radius_km) is not None
+    if use_bbox:
+        fetch_lat, fetch_lon = g_lat, g_lon
+        cache_key = f"openaq:{fetch_lat:.2f}:{fetch_lon:.2f}:{radius_m}:{limit}"
+        sf_key: tuple[Any, ...] = (f"openaq:{radius_m}:{limit}", (fetch_lat, fetch_lon))
+    else:
+        fetch_lat, fetch_lon = lat, lon
+        cache_key = f"openaq:exact:{fetch_lat:.4f}:{fetch_lon:.4f}:{radius_m}:{limit}"
+        sf_key = (f"openaq:exact:{radius_m}:{limit}", (round(fetch_lat, 4), round(fetch_lon, 4)))
+
     cached = _get_cached_readings(cache_key, cache_minutes)
     if cached is not None:
-        return cached
+        return [
+            r
+            for r in cached
+            if haversine_km(lat, lon, r.lat, r.lon) <= clamped_radius_km
+        ]
 
-    try:
-        readings = await _fetch_from_api(
-            rounded_lat,
-            rounded_lon,
-            radius_km=radius / 1000.0,
-            limit=limit,
+    async def _fetch_and_cache() -> list[StationReading]:
+        rechecked = _get_cached_readings(cache_key, cache_minutes)
+        if rechecked is not None:
+            return rechecked
+        try:
+            readings = await _fetch_from_api(
+                fetch_lat,
+                fetch_lon,
+                radius_km=clamped_radius_km,
+                limit=limit,
+                use_bbox=use_bbox,
+            )
+        except (httpx.HTTPError, ValueError, TypeError, KeyError):
+            return []
+
+        _save_cached_readings(
+            cache_key,
+            fetch_lat,
+            fetch_lon,
+            readings,
+            max_age_minutes=cache_minutes,
         )
-    except (httpx.HTTPError, ValueError, TypeError, KeyError):
-        return []
+        return readings
 
-    _save_cached_readings(cache_key, rounded_lat, rounded_lon, readings)
-    return readings
+    readings = await singleflight.do(sf_key, _fetch_and_cache)
+    return [
+        r
+        for r in readings
+        if haversine_km(lat, lon, r.lat, r.lon) <= clamped_radius_km
+    ]

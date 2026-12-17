@@ -1,15 +1,21 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import math
 import re
+import sqlite3
+import time
+from collections import deque
 from dataclasses import asdict, dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 import httpx
 
 from app.config import settings
+from app.db import db_session, grid_cell, prune_expired_cache_rows
 
 LanguageCode = Literal["en", "hi", "hinglish", "kn"]
 GenerationMode = Literal["llm_verified", "deterministic_fallback"]
@@ -1002,6 +1008,164 @@ async def _call_nvidia(
     return _parse_llm_json(text)
 
 
+_provider_cooldown_until: dict[str, float] = {}
+_llm_call_timestamps: deque[float] = deque()
+
+
+def reset_provider_cooldowns() -> None:
+    """Clear active LLM provider quota cooldowns (primarily for tests)."""
+    _provider_cooldown_until.clear()
+
+
+def reset_llm_hourly_calls() -> None:
+    """Clear tracked hourly external LLM call timestamps (primarily for tests)."""
+    _llm_call_timestamps.clear()
+
+
+def _consume_hourly_llm_budget(*, now: float | None = None) -> bool:
+    limit = int(settings.llm_hourly_max_calls)
+    if limit <= 0:
+        return False
+    current = time.monotonic() if now is None else now
+    cutoff = current - 3600.0
+    while _llm_call_timestamps and _llm_call_timestamps[0] <= cutoff:
+        _llm_call_timestamps.popleft()
+    if len(_llm_call_timestamps) >= limit:
+        return False
+    _llm_call_timestamps.append(current)
+    return True
+
+
+def _is_quota_error(exc: Exception) -> bool:
+    if not isinstance(exc, httpx.HTTPStatusError):
+        return False
+    status = exc.response.status_code
+    if status == 429:
+        return True
+    if status in (402, 403):
+        try:
+            body = exc.response.text.lower()
+        except (httpx.ResponseNotRead, AttributeError):
+            body = ""
+        return any(
+            token in body
+            for token in ("quota", "resource_exhausted", "rate limit", "rate_limit")
+        )
+    return False
+
+
+def advisory_aqi_bucket(fg: FactGraph) -> str:
+    naqi = fg.india_naqi
+    if naqi is not None:
+        if naqi <= 50:
+            band = "good"
+        elif naqi <= 100:
+            band = "satisfactory"
+        elif naqi <= 200:
+            band = "moderate"
+        elif naqi <= 300:
+            band = "poor"
+        elif naqi <= 400:
+            band = "very_poor"
+        else:
+            band = "severe"
+    else:
+        band = _severity_band(fg)
+    origin = "regional" if fg.is_regional_estimate else "station"
+    return f"{band}:{origin}"
+
+
+def advisory_cache_key(
+    fg: FactGraph,
+    language: LanguageCode,
+    *,
+    lat: float | None = None,
+    lon: float | None = None,
+    now: datetime | None = None,
+) -> str:
+    current = now if now is not None else datetime.now(UTC)
+    window_30m = int(current.timestamp() // 1800)
+    bucket = advisory_aqi_bucket(fg)
+    digest = hashlib.sha256(
+        json.dumps(asdict(fg), sort_keys=True).encode("utf-8")
+    ).hexdigest()[:16]
+    if lat is not None and lon is not None and math.isfinite(lat) and math.isfinite(lon):
+        g_lat, g_lon = grid_cell(lat, lon)
+        cell = f"{g_lat:.2f},{g_lon:.2f}"
+    else:
+        cell = "global"
+    return f"adv:{cell}:{digest}:{bucket}:{language}:{window_30m}"
+
+
+def get_cached_advisory(
+    cache_key: str,
+    *,
+    max_age_minutes: int = 30,
+) -> AdvisoryResult | None:
+    cutoff = datetime.now(UTC) - timedelta(minutes=max_age_minutes)
+    try:
+        with db_session() as conn:
+            row = conn.execute(
+                "SELECT payload_json, fetched_at FROM advisory_cache WHERE cache_key = ?",
+                (cache_key,),
+            ).fetchone()
+    except (sqlite3.Error, ValueError):
+        return
+    if row is None:
+        return None
+    try:
+        fetched_at = datetime.fromisoformat(row["fetched_at"])
+        if fetched_at.tzinfo is None:
+            fetched_at = fetched_at.replace(tzinfo=UTC)
+        if fetched_at < cutoff:
+            return None
+        payload = json.loads(row["payload_json"])
+        if not isinstance(payload, dict):
+            return None
+        return AdvisoryResult(
+            language=payload["language"],
+            headline=str(payload["headline"]),
+            advisory=str(payload["advisory"]),
+            actions=[str(item) for item in payload["actions"]],
+            verified_slots=dict(payload["verified_slots"]),
+            generation_mode=payload["generation_mode"],
+            fallback_reason=payload.get("fallback_reason"),
+        )
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def save_cached_advisory(
+    cache_key: str,
+    result: AdvisoryResult,
+    *,
+    max_age_minutes: int = 30,
+) -> None:
+    now_dt = datetime.now(UTC)
+    now = now_dt.isoformat()
+    encoded = json.dumps(asdict(result), ensure_ascii=False)
+    try:
+        with db_session() as conn:
+            conn.execute(
+                """
+                INSERT INTO advisory_cache (cache_key, payload_json, fetched_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(cache_key) DO UPDATE SET
+                    payload_json = excluded.payload_json,
+                    fetched_at = excluded.fetched_at
+                """,
+                (cache_key, encoded, now),
+            )
+            prune_expired_cache_rows(
+                conn,
+                "advisory_cache",
+                max_age_minutes=max_age_minutes,
+                now=now_dt,
+            )
+    except (sqlite3.Error, ValueError):
+        return
+
+
 async def generate_advisory(
     fg: FactGraph,
     language: LanguageCode = "en",
@@ -1015,26 +1179,44 @@ async def generate_advisory(
             fallback_reason="no_api_key",
         )
 
+    now_mono = time.monotonic()
+    providers = [
+        (name, caller, key)
+        for name, caller, key in (
+            ("gemini", _call_gemini, gemini_key),
+            ("nvidia", _call_nvidia, nvidia_key),
+        )
+        if key and _provider_cooldown_until.get(name, 0.0) <= now_mono
+    ]
+    if not providers:
+        return build_deterministic_advisory(
+            fg,
+            language,
+            fallback_reason="provider_error",
+        )
+
     system_prompt, user_prompt = _build_llm_prompt(fg, language)
     configured_timeout = float(settings.claimguard_timeout_seconds)
     timeout_seconds = (
         configured_timeout if math.isfinite(configured_timeout) and configured_timeout > 0 else 8.0
     )
 
-    providers = [
-        (caller, key)
-        for caller, key in ((_call_gemini, gemini_key), (_call_nvidia, nvidia_key))
-        if key
-    ]
-
     fallback_reason: FallbackReason = "provider_error"
-    for caller, key in providers:
+    for name, caller, key in providers:
+        # Recheck cooldown right before invoking to respect concurrent 429s mid-loop.
+        if _provider_cooldown_until.get(name, 0.0) > time.monotonic():
+            continue
+        if not _consume_hourly_llm_budget():
+            break
         try:
             llm_output = await asyncio.wait_for(
                 caller(key, system_prompt, user_prompt, timeout_seconds),
                 timeout=timeout_seconds,
             )
-        except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError, TimeoutError):
+        except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError, TimeoutError) as exc:
+            if _is_quota_error(exc):
+                cooldown_s = max(0.0, float(settings.llm_cooldown_seconds))
+                _provider_cooldown_until[name] = time.monotonic() + cooldown_s
             continue
 
         headline, advisory, actions, structured_slots = llm_output

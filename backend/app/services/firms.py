@@ -10,13 +10,14 @@ from typing import Any
 import httpx
 
 from app.config import settings
-from app.db import db_session
+from app.core.singleflight import singleflight
+from app.db import db_session, grid_cell, prune_expired_cache_rows
 
 FIRMS_AREA_CSV_URL = "https://firms.modaps.eosdis.nasa.gov/api/area/csv/{map_key}/VIIRS_NOAA20_NRT/{bbox}/{days}"
 
 
 def _round_coord(val: float) -> float:
-    return round(val, 3)
+    return round(val, 2) + 0.0
 
 
 def _bbox_from_radius(lat: float, lon: float, radius_km: float) -> tuple[float, float, float, float]:
@@ -77,8 +78,11 @@ def _save_cached_payload(
     lat: float,
     lon: float,
     payload: list[dict[str, Any]],
+    *,
+    max_age_minutes: int = 30,
 ) -> None:
-    now = datetime.now(UTC).isoformat()
+    now_dt = datetime.now(UTC)
+    now = now_dt.isoformat()
     encoded = json.dumps(payload)
     with db_session() as conn:
         conn.execute(
@@ -92,6 +96,12 @@ def _save_cached_payload(
                 fetched_at = excluded.fetched_at
             """,
             (cache_key, lat, lon, encoded, now),
+        )
+        prune_expired_cache_rows(
+            conn,
+            "firms_hotspot_cache",
+            max_age_minutes=max_age_minutes,
+            now=now_dt,
         )
 
 
@@ -197,6 +207,35 @@ async def _fetch_from_api(
     return _parse_hotspots(response.text, lat=lat, lon=lon, radius_km=radius_km)
 
 
+def _project_hotspots_for_target(
+    hotspots: list[dict[str, Any]],
+    *,
+    lat: float,
+    lon: float,
+    radius_km: float,
+) -> list[dict[str, Any]]:
+    projected: list[dict[str, Any]] = []
+    for item in hotspots:
+        hotspot_lat = _optional_float(item.get("latitude"))
+        hotspot_lon = _optional_float(item.get("longitude"))
+        if hotspot_lat is None or hotspot_lon is None:
+            continue
+        distance = haversine_km(lat, lon, hotspot_lat, hotspot_lon)
+        if distance > radius_km:
+            continue
+        projected.append(
+            {
+                **item,
+                "distance_km": round(distance, 2),
+                "bearing_from_target_deg": round(
+                    bearing_deg(lat, lon, hotspot_lat, hotspot_lon), 1
+                ),
+                "is_upwind": False,
+            }
+        )
+    return sorted(projected, key=lambda hotspot: hotspot["distance_km"])
+
+
 async def fetch_nearby_hotspots(
     lat: float,
     lon: float,
@@ -208,24 +247,54 @@ async def fetch_nearby_hotspots(
     if not settings.nasa_firms_map_key:
         return []
 
-    target_lat, target_lon = _round_coord(lat), _round_coord(lon)
-    cache_key = f"firms:{target_lat}:{target_lon}:{int(radius_km)}:{days}"
+    target_lat, target_lon = grid_cell(lat, lon)
+    radius_bucket = math.ceil(radius_km)
+    superset_radius_km = float(radius_bucket + 2)
+    cache_key = f"firms:{target_lat:.2f}:{target_lon:.2f}:{radius_bucket}:{days}"
     try:
         hotspots = _get_cached_payload(cache_key, cache_minutes)
     except (ValueError, TypeError):
         hotspots = None
+
     if hotspots is None:
-        try:
-            hotspots = await _fetch_from_api(
+        async def _fetch_and_cache() -> list[dict[str, Any]] | None:
+            try:
+                rechecked = _get_cached_payload(cache_key, cache_minutes)
+            except (ValueError, TypeError):
+                rechecked = None
+            if rechecked is not None:
+                return rechecked
+            try:
+                fetched = await _fetch_from_api(
+                    target_lat,
+                    target_lon,
+                    radius_km=superset_radius_km,
+                    days=days,
+                )
+            except (httpx.HTTPError, csv.Error, ValueError, TypeError):
+                return None
+            _save_cached_payload(
+                cache_key,
                 target_lat,
                 target_lon,
-                radius_km=radius_km,
-                days=days,
+                fetched,
+                max_age_minutes=cache_minutes,
             )
-        except (httpx.HTTPError, csv.Error, ValueError, TypeError):
+            return fetched
+
+        hotspots = await singleflight.do(
+            (f"firms:{radius_bucket}:{days}", (target_lat, target_lon)),
+            _fetch_and_cache,
+        )
+        if hotspots is None:
             return []
-        _save_cached_payload(cache_key, target_lat, target_lon, hotspots)
-    return hotspots
+
+    return _project_hotspots_for_target(
+        hotspots,
+        lat=lat,
+        lon=lon,
+        radius_km=radius_km,
+    )
 
 
 async def fetch_nearby_hotspots_with_wind(

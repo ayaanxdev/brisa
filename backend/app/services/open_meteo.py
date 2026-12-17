@@ -8,14 +8,15 @@ from typing import Any
 
 import httpx
 
-from app.db import db_session
+from app.core.singleflight import singleflight
+from app.db import db_session, grid_cell, prune_expired_cache_rows
 
 AIR_QUALITY_URL = "https://air-quality-api.open-meteo.com/v1/air-quality"
 WEATHER_URL = "https://api.open-meteo.com/v1/forecast"
 
 
 def _round_coord(val: float) -> float:
-    return round(val, 3)
+    return round(val, 2) + 0.0
 
 
 def _safe_float(value: Any, *, allow_negative: bool = False) -> float | None:
@@ -214,8 +215,11 @@ def _save_cached_payload(
     lat: float,
     lon: float,
     payload: dict[str, Any],
+    *,
+    max_age_minutes: int = 20,
 ) -> None:
-    now = datetime.now(UTC).isoformat()
+    now_dt = datetime.now(UTC)
+    now = now_dt.isoformat()
     encoded = json.dumps(payload)
     with db_session() as conn:
         conn.execute(
@@ -232,6 +236,12 @@ def _save_cached_payload(
             """,
             (cache_key, lat, lon, encoded, now),
         )
+        prune_expired_cache_rows(
+            conn,
+            "open_meteo_snapshots",
+            max_age_minutes=max_age_minutes,
+            now=now_dt,
+        )
 
 
 async def fetch_open_meteo_bundle(
@@ -240,53 +250,67 @@ async def fetch_open_meteo_bundle(
     *,
     cache_minutes: int = 20,
 ) -> dict[str, Any]:
-    r_lat, r_lon = _round_coord(lat), _round_coord(lon)
-    cache_key = f"om:{r_lat}:{r_lon}"
+    r_lat, r_lon = grid_cell(lat, lon)
+    cache_key = f"om:{r_lat:.2f}:{r_lon:.2f}"
 
     cached = _get_cached_payload(cache_key, cache_minutes)
     if cached is not None:
         return {**cached, "cache_hit": True}
 
-    aq_params = {
-        "latitude": r_lat,
-        "longitude": r_lon,
-        "current": "pm2_5,pm10,nitrogen_dioxide,ozone,sulphur_dioxide,carbon_monoxide",
-        "hourly": "pm2_5,pm10,nitrogen_dioxide,ozone",
-        "past_days": 2,
-        "forecast_days": 5,
-        "timezone": "auto",
-    }
-    wx_params = {
-        "latitude": r_lat,
-        "longitude": r_lon,
-        "current": (
-            "temperature_2m,relative_humidity_2m,precipitation,"
-            "wind_speed_10m,wind_direction_10m"
-        ),
-        "hourly": (
-            "temperature_2m,precipitation,wind_speed_10m,"
-            "wind_direction_10m,boundary_layer_height"
-        ),
-        "wind_speed_unit": "ms",
-        "past_days": 2,
-        "forecast_days": 5,
-        "timezone": "auto",
-    }
+    async def _fetch_and_cache() -> dict[str, Any]:
+        rechecked = _get_cached_payload(cache_key, cache_minutes)
+        if rechecked is not None:
+            return rechecked
 
-    async with httpx.AsyncClient(timeout=20.0) as client:
-        aq_resp, wx_resp = await asyncio.gather(
-            client.get(AIR_QUALITY_URL, params=aq_params),
-            client.get(WEATHER_URL, params=wx_params),
+        aq_params = {
+            "latitude": r_lat,
+            "longitude": r_lon,
+            "current": "pm2_5,pm10,nitrogen_dioxide,ozone,sulphur_dioxide,carbon_monoxide",
+            "hourly": "pm2_5,pm10,nitrogen_dioxide,ozone",
+            "past_days": 2,
+            "forecast_days": 5,
+            "timezone": "auto",
+        }
+        wx_params = {
+            "latitude": r_lat,
+            "longitude": r_lon,
+            "current": (
+                "temperature_2m,relative_humidity_2m,precipitation,"
+                "wind_speed_10m,wind_direction_10m"
+            ),
+            "hourly": (
+                "temperature_2m,precipitation,wind_speed_10m,"
+                "wind_direction_10m,boundary_layer_height"
+            ),
+            "wind_speed_unit": "ms",
+            "past_days": 2,
+            "forecast_days": 5,
+            "timezone": "auto",
+        }
+
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            aq_resp, wx_resp = await asyncio.gather(
+                client.get(AIR_QUALITY_URL, params=aq_params),
+                client.get(WEATHER_URL, params=wx_params),
+            )
+            aq_resp.raise_for_status()
+            wx_resp.raise_for_status()
+
+        fetched: dict[str, Any] = {
+            "lat": r_lat,
+            "lon": r_lon,
+            "fetched_at": datetime.now(UTC).isoformat(),
+            "air_quality": aq_resp.json(),
+            "weather": wx_resp.json(),
+        }
+        _save_cached_payload(
+            cache_key,
+            r_lat,
+            r_lon,
+            fetched,
+            max_age_minutes=cache_minutes,
         )
-        aq_resp.raise_for_status()
-        wx_resp.raise_for_status()
+        return fetched
 
-    bundle: dict[str, Any] = {
-        "lat": r_lat,
-        "lon": r_lon,
-        "fetched_at": datetime.now(UTC).isoformat(),
-        "air_quality": aq_resp.json(),
-        "weather": wx_resp.json(),
-    }
-    _save_cached_payload(cache_key, r_lat, r_lon, bundle)
+    bundle = await singleflight.do(("open_meteo", (r_lat, r_lon)), _fetch_and_cache)
     return {**bundle, "cache_hit": False}

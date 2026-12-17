@@ -192,6 +192,12 @@ function escapeHtml(text: string): string {
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;')
+}
+
+function formatSafeNumber(value: unknown, decimals = 1): string {
+  const num = Number(value)
+  return Number.isFinite(num) ? num.toFixed(decimals) : '--'
 }
 
 function computeCameraPadding(drawerOpen: boolean, panelCollapsed: boolean) {
@@ -647,9 +653,9 @@ export function BrisaMap({
         `
         const popup = new maplibregl.Popup({ offset: 14, closeButton: false }).setHTML(`
           <div class="text-xs space-y-1 tabular-nums">
-            <div class="font-semibold text-white">${escapeHtml(s.station_name)}</div>
-            <div class="text-slate-200">PM2.5: <span class="font-semibold text-sky-300">${s.pm25_ug_m3} µg/m³</span></div>
-            <div class="text-slate-300">Weight share: ${(s.weight_share * 100).toFixed(1)}% · ${s.distance_km} km · ${s.age_hours.toFixed(1)}h old</div>
+            <div class="font-semibold text-white">${escapeHtml(String(s.station_name ?? ''))}</div>
+            <div class="text-slate-200">PM2.5: <span class="font-semibold text-sky-300">${formatSafeNumber(s.pm25_ug_m3, 1)} µg/m³</span></div>
+            <div class="text-slate-300">Weight share: ${formatSafeNumber(Number(s.weight_share) * 100, 1)}% · ${formatSafeNumber(s.distance_km, 1)} km · ${formatSafeNumber(s.age_hours, 1)}h old</div>
             ${upwind ? '<div class="text-sky-300 font-medium">Within ±60° upwind corridor (wind-boosted)</div>' : ''}
           </div>
         `)
@@ -691,9 +697,9 @@ export function BrisaMap({
         `
         const popup = new maplibregl.Popup({ offset: 14, closeButton: false }).setHTML(`
           <div class="text-xs space-y-1 tabular-nums">
-            <div class="font-semibold text-rose-200 line-through">${escapeHtml(s.station_name)}</div>
+            <div class="font-semibold text-rose-200 line-through">${escapeHtml(String(s.station_name ?? ''))}</div>
             <div class="text-rose-200">${s.kind === 'spike' ? 'Rejected: >3x median & +25 µg/m³' : 'Excluded: >6h stale or invalid'}</div>
-            <div class="text-slate-300">Distance: ${s.distance_km} km</div>
+            <div class="text-slate-300">Distance: ${formatSafeNumber(s.distance_km, 1)} km</div>
           </div>
         `)
         markersRef.current.push(

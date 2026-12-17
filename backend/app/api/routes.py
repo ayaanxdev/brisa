@@ -5,19 +5,24 @@ import math
 from dataclasses import asdict
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from app.config import APP_SERVICE_SLUG
+from app.config import APP_SERVICE_SLUG, settings
 from app.core.aqi import compute_dual_aqi
 from app.core.claimguard import (
     FactGraph,
     FallbackReason,
     GenerationMode,
     LanguageCode,
+    advisory_cache_key,
     generate_advisory,
+    get_cached_advisory,
+    save_cached_advisory,
 )
 from app.core.fusion import fuse_station_readings
+from app.core.ratelimit import SlidingWindowRateLimiter, extract_client_ip
+from app.core.singleflight import singleflight
 from app.evals.claimguard_eval import SUMMARY_OUTPUT_PATH
 from app.services.firms import fetch_nearby_hotspots, fetch_nearby_hotspots_with_wind
 from app.services.open_meteo import (
@@ -28,6 +33,9 @@ from app.services.open_meteo import (
 from app.services.openaq import fetch_nearby_pm25_stations
 
 router = APIRouter()
+advisory_rate_limiter = SlidingWindowRateLimiter(
+    max_tracked_ips=settings.rate_limit_max_tracked_ips,
+)
 
 
 def _current(bundle: dict[str, Any], section: str) -> dict[str, Any]:
@@ -58,7 +66,8 @@ def _optional_float(value: Any, *, allow_negative: bool = False) -> float | None
     summary="Service health check",
     description="Verify backend service availability and active runtime phase.",
 )
-async def health() -> dict[str, str]:
+async def health(response: Response) -> dict[str, str]:
+    response.headers["Cache-Control"] = "no-store"
     return {
         "status": "ok",
         "service": APP_SERVICE_SLUG,
@@ -77,9 +86,11 @@ async def health() -> dict[str, str]:
     ),
 )
 async def get_current_air(
+    response: Response,
     lat: float = Query(..., ge=-90.0, le=90.0),
     lon: float = Query(..., ge=-180.0, le=180.0),
 ) -> dict[str, Any]:
+    response.headers["Cache-Control"] = "public, max-age=60, s-maxage=300"
     bundle = await fetch_open_meteo_bundle(lat, lon)
     air_current = _current(bundle, "air_quality")
     weather_current = _current(bundle, "weather")
@@ -171,11 +182,13 @@ async def get_current_air(
     description="Return VIIRS active thermal detections within radius_km ordered by distance.",
 )
 async def get_hotspots(
+    response: Response,
     lat: float = Query(..., ge=-90.0, le=90.0),
     lon: float = Query(..., ge=-180.0, le=180.0),
     radius_km: float = Query(50.0, ge=1.0, le=200.0),
     days: int = Query(2, ge=1, le=10),
 ) -> dict[str, Any]:
+    response.headers["Cache-Control"] = "public, max-age=60, s-maxage=300"
     hotspots = await fetch_nearby_hotspots(lat, lon, radius_km=radius_km, days=days)
     return {
         "coordinates": {"lat": lat, "lon": lon},
@@ -241,9 +254,22 @@ class ThermalHotspotsInput(BaseModel):
         return _reject_bool_value(value)
 
 
+class CoordinatesInput(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    lat: float | None = Field(default=None, ge=-90.0, le=90.0, allow_inf_nan=False)
+    lon: float | None = Field(default=None, ge=-180.0, le=180.0, allow_inf_nan=False)
+
+    @field_validator("lat", "lon", mode="before")
+    @classmethod
+    def _reject_bools(cls, value: Any) -> Any:
+        return _reject_bool_value(value)
+
+
 class ReadingInput(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
+    coordinates: CoordinatesInput | None = None
     pm25_ug_m3: float | None = Field(default=None, ge=0.0, allow_inf_nan=False)
     source_type: str | None = Field(default=None, max_length=64)
     wind: WindInput | None = None
@@ -259,6 +285,9 @@ class ReadingInput(BaseModel):
 
 class AdvisoryRequest(BaseModel):
     language: LanguageCode = "en"
+    lat: float | None = Field(default=None, ge=-90.0, le=90.0, allow_inf_nan=False)
+    lon: float | None = Field(default=None, ge=-180.0, le=180.0, allow_inf_nan=False)
+    coordinates: CoordinatesInput | None = None
     pm25_ug_m3: float | None = Field(default=None, ge=0.0, allow_inf_nan=False)
     india_naqi: int | None = Field(default=None, ge=0, le=500)
     india_category: str | None = Field(default=None, max_length=64)
@@ -281,6 +310,8 @@ class AdvisoryRequest(BaseModel):
     reading: ReadingInput | None = None
 
     @field_validator(
+        "lat",
+        "lon",
         "pm25_ug_m3",
         "india_naqi",
         "us_epa_aqi",
@@ -293,6 +324,16 @@ class AdvisoryRequest(BaseModel):
     @classmethod
     def _reject_bool_on_numeric_fields(cls, value: Any) -> Any:
         return _reject_bool_value(value)
+
+    def resolve_coordinates(self) -> tuple[float | None, float | None]:
+        coord_block = (
+            self.coordinates
+            if self.coordinates is not None
+            else (self.reading.coordinates if self.reading is not None else None)
+        )
+        lat = self.lat if self.lat is not None else (coord_block.lat if coord_block else None)
+        lon = self.lon if self.lon is not None else (coord_block.lon if coord_block else None)
+        return lat, lon
 
     def to_fact_graph(self) -> FactGraph:
         src = self.reading
@@ -420,8 +461,50 @@ class AdvisoryResponse(BaseModel):
         "in a typed FactGraph with slot and policy verification."
     ),
 )
-async def post_air_advisory(payload: AdvisoryRequest) -> AdvisoryResponse:
-    result = await generate_advisory(payload.to_fact_graph(), payload.language)
+async def post_air_advisory(
+    payload: AdvisoryRequest,
+    request: Request,
+    response: Response,
+) -> AdvisoryResponse:
+    response.headers["Cache-Control"] = "no-store"
+    client_ip = extract_client_ip(
+        request,
+        trust_proxy_headers=settings.trust_proxy_headers,
+        trusted_proxy_hops=settings.trusted_proxy_hops,
+    )
+    decision = advisory_rate_limiter.check(
+        client_ip,
+        max_requests=settings.advisory_rate_limit_requests,
+        window_seconds=settings.advisory_rate_limit_window_seconds,
+    )
+    if not decision.allowed:
+        raise HTTPException(
+            status_code=429,
+            detail="Advisory rate limit exceeded; retry shortly.",
+            headers={
+                "Retry-After": str(decision.retry_after_seconds),
+                "Cache-Control": "no-store",
+            },
+        )
+
+    fg = payload.to_fact_graph()
+    lat, lon = payload.resolve_coordinates()
+    cache_key = advisory_cache_key(fg, payload.language, lat=lat, lon=lon)
+
+    cached = get_cached_advisory(cache_key)
+    if cached is not None:
+        return AdvisoryResponse(**asdict(cached))
+
+    async def _generate_and_cache() -> Any:
+        rechecked = get_cached_advisory(cache_key)
+        if rechecked is not None:
+            return rechecked
+        generated = await generate_advisory(fg, payload.language)
+        if generated.generation_mode == "llm_verified":
+            save_cached_advisory(cache_key, generated)
+        return generated
+
+    result = await singleflight.do(("advisory", cache_key), _generate_and_cache)
     return AdvisoryResponse(**asdict(result))
 
 
