@@ -145,3 +145,52 @@ export function compassLabel(deg: number | null | undefined): string {
   const dirs = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW']
   return dirs[Math.round((((deg % 360) + 360) % 360) / 22.5) % 16]
 }
+
+export function formatHotspotAttributionBrief(params: {
+  targetLat: number
+  targetLon: number
+  distanceKm: number
+  bearingDeg: number
+  intersectsUpwind: boolean
+  windSpeedMs: number | null
+  windFromDeg: number | null
+  frpMw: number | null
+  satellite: string | null
+  acqDate: string | null
+  acqTime: string | null
+}): string {
+  const bearingCompass = compassLabel(params.bearingDeg)
+  const windCompass = compassLabel(params.windFromDeg)
+  const sat = params.satellite || 'VIIRS'
+  const acq = [params.acqDate, params.acqTime ? `${params.acqTime} UTC` : null]
+    .filter(Boolean)
+    .join(' ')
+  const headerMeta = acq ? `${sat}, ${acq}` : sat
+  const windText =
+    params.windSpeedMs != null && params.windFromDeg != null
+      ? `${params.windSpeedMs.toFixed(1)} m/s from ${windCompass} (${Math.round(params.windFromDeg)}°)`
+      : params.windSpeedMs != null
+        ? `${params.windSpeedMs.toFixed(1)} m/s (direction unavailable)`
+        : 'unavailable'
+  const frpText = params.frpMw != null ? `${params.frpMw.toFixed(1)} MW` : 'unreported'
+  const sectorText =
+    params.windFromDeg == null
+      ? 'UNDETERMINED (wind direction unavailable)'
+      : params.intersectsUpwind
+        ? 'INTERSECTS ±60° upwind sector — smoke plume transport toward target is plausible'
+        : 'OUTSIDE ±60° upwind sector — crosswind/downwind relative to target'
+  const guidance =
+    params.windFromDeg == null
+      ? 'Citizens/schools/logistics: wind direction is unavailable, so upwind plume transport cannot be confirmed. Monitor local visibility and refresh telemetry for updated wind vectors.'
+      : params.intersectsUpwind
+        ? 'Citizens/schools: move outdoor recess/exercise indoors and close windward windows. Logistics: anticipate reduced roadside visibility and shift outdoor staging downwind-clear.'
+        : 'Citizens/schools/logistics: plume is outside the active ±60° upwind corridor; continue monitoring if wind direction shifts.'
+
+  return [
+    `Brisa Upwind Attribution Brief | NASA FIRMS (${headerMeta})`,
+    `Target: ${params.targetLat.toFixed(4)}, ${params.targetLon.toFixed(4)} | Hotspot: ${params.distanceKm.toFixed(1)} km at ${Math.round(params.bearingDeg)}° ${bearingCompass}`,
+    `Sector Check: ${sectorText}`,
+    `Live Wind: ${windText} | FRP: ${frpText}`,
+    `Action Summary: ${guidance}`,
+  ].join('\n')
+}

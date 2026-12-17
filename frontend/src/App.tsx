@@ -15,6 +15,7 @@ import { AirTelemetryPanel } from './components/AirTelemetryPanel'
 import { BrisaMap } from './components/BrisaMap'
 import { EvalLabDrawer } from './components/EvalLabDrawer'
 import { ExposureSimulatorPanel } from './components/ExposureSimulatorPanel'
+import { BRAND } from './config/brand'
 import { VERIFIED_CLAINGUARD_EVAL_SUMMARY } from './data/claimguardEval'
 import { CITY_PRESETS, CRISIS_PRESETS } from './data/samples'
 import {
@@ -278,7 +279,7 @@ export function App() {
       ? CRISIS_PRESETS.find((p) => p.id === activePresetId) ?? null
       : null
   const activeSampleLabel = activePreset
-    ? `Replay: ${activePreset.shortName}`
+    ? `${BRAND.stressLabShortTitle}: ${activePreset.shortName}`
     : null
 
   const toggleEvalDrawer = () => {
@@ -307,6 +308,9 @@ export function App() {
         drawerOpen={rightDrawerOpen}
         panelCollapsed={panelCollapsed}
         onSelectCoord={handleMapClick}
+        onRefreshTarget={() =>
+          void runQuery(target.lat, target.lon, mode, activePresetId)
+        }
         onMapStyleStatus={setMapStyleStatus}
       />
 
@@ -320,7 +324,7 @@ export function App() {
                 <Wind className="h-3.5 w-3.5" />
               </span>
               <h1 className="text-sm font-semibold tracking-tight text-white">
-                Brisa
+                {BRAND.name}
               </h1>
             </div>
 
@@ -369,15 +373,15 @@ export function App() {
             </button>
           </div>
 
-          {/* Quick Crisis Replay Pill Strip */}
+          {/* Quick Atmospheric Stress-Test Lab Pill Strip */}
           <div
             className="glass-pill pointer-events-auto hidden flex-wrap items-center gap-1 rounded-full px-2.5 py-1 md:flex"
             role="group"
-            aria-label="Crisis replay quick presets"
+            aria-label={BRAND.stressLabTitle}
           >
             <span className="inline-flex items-center gap-1 pl-1 pr-1.5 text-[10px] font-semibold uppercase tracking-[0.11em] text-slate-300">
               <Play className="h-3 w-3 text-sky-400" />
-              Replay
+              {BRAND.stressLabShortTitle}
             </span>
             {CRISIS_PRESETS.map((preset) => {
               const active = mode === 'sample' && activePresetId === preset.id

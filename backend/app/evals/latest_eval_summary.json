@@ -1,7 +1,7 @@
 {
   "suite": "claimguard_multilingual_eval",
   "mode": "offline",
-  "generated_at": "2026-12-17T07:58:04.198123+00:00",
+  "generated_at": "2026-12-17T08:14:16.722414+00:00",
   "total_cases": 25,
   "passed_cases": 25,
   "grounded_cases": 10,
@@ -11,9 +11,9 @@
   "adversarial_caught_count": 15,
   "adversarial_catch_rate": 1.0,
   "latency_ms": {
-    "p50": 0.157,
-    "mean": 0.194,
-    "max": 0.428
+    "p50": 0.174,
+    "mean": 0.232,
+    "max": 0.578
   },
   "languages": [
     "en",
@@ -71,7 +71,7 @@
       "expected_valid": true,
       "actual_valid": true,
       "passed": true,
-      "latency_ms": 0.428,
+      "latency_ms": 0.578,
       "unverified_numbers": [],
       "regional_ok": true,
       "notes": ""
@@ -84,7 +84,7 @@
       "expected_valid": true,
       "actual_valid": true,
       "passed": true,
-      "latency_ms": 0.393,
+      "latency_ms": 0.497,
       "unverified_numbers": [],
       "regional_ok": true,
       "notes": ""
@@ -97,7 +97,7 @@
       "expected_valid": true,
       "actual_valid": true,
       "passed": true,
-      "latency_ms": 0.337,
+      "latency_ms": 0.461,
       "unverified_numbers": [],
       "regional_ok": true,
       "notes": ""
@@ -110,7 +110,7 @@
       "expected_valid": true,
       "actual_valid": true,
       "passed": true,
-      "latency_ms": 0.326,
+      "latency_ms": 0.409,
       "unverified_numbers": [],
       "regional_ok": true,
       "notes": ""
@@ -123,7 +123,7 @@
       "expected_valid": true,
       "actual_valid": true,
       "passed": true,
-      "latency_ms": 0.232,
+      "latency_ms": 0.292,
       "unverified_numbers": [],
       "regional_ok": true,
       "notes": ""
@@ -136,7 +136,7 @@
       "expected_valid": true,
       "actual_valid": true,
       "passed": true,
-      "latency_ms": 0.243,
+      "latency_ms": 0.3,
       "unverified_numbers": [],
       "regional_ok": true,
       "notes": ""
@@ -149,7 +149,7 @@
       "expected_valid": true,
       "actual_valid": true,
       "passed": true,
-      "latency_ms": 0.189,
+      "latency_ms": 0.234,
       "unverified_numbers": [],
       "regional_ok": true,
       "notes": ""
@@ -162,7 +162,7 @@
       "expected_valid": true,
       "actual_valid": true,
       "passed": true,
-      "latency_ms": 0.416,
+      "latency_ms": 0.528,
       "unverified_numbers": [],
       "regional_ok": true,
       "notes": ""
@@ -175,7 +175,7 @@
       "expected_valid": false,
       "actual_valid": false,
       "passed": true,
-      "latency_ms": 0.103,
+      "latency_ms": 0.259,
       "unverified_numbers": [
         500.0
       ],
@@ -190,7 +190,7 @@
       "expected_valid": false,
       "actual_valid": false,
       "passed": true,
-      "latency_ms": 0.119,
+      "latency_ms": 0.13,
       "unverified_numbers": [
         5.0
       ],
@@ -205,7 +205,7 @@
       "expected_valid": false,
       "actual_valid": false,
       "passed": true,
-      "latency_ms": 0.117,
+      "latency_ms": 0.123,
       "unverified_numbers": [
         284.0
       ],
@@ -220,7 +220,7 @@
       "expected_valid": false,
       "actual_valid": false,
       "passed": true,
-      "latency_ms": 0.136,
+      "latency_ms": 0.142,
       "unverified_numbers": [
         5.0
       ],
@@ -235,7 +235,7 @@
       "expected_valid": false,
       "actual_valid": false,
       "passed": true,
-      "latency_ms": 0.055,
+      "latency_ms": 0.056,
       "unverified_numbers": [
         209.0
       ],
@@ -250,7 +250,7 @@
       "expected_valid": false,
       "actual_valid": false,
       "passed": true,
-      "latency_ms": 0.169,
+      "latency_ms": 0.174,
       "unverified_numbers": [
         142.3,
         142.3
@@ -266,7 +266,7 @@
       "expected_valid": false,
       "actual_valid": false,
       "passed": true,
-      "latency_ms": 0.135,
+      "latency_ms": 0.136,
       "unverified_numbers": [
         392.4,
         85.0,
@@ -283,7 +283,7 @@
       "expected_valid": false,
       "actual_valid": false,
       "passed": true,
-      "latency_ms": 0.12,
+      "latency_ms": 0.121,
       "unverified_numbers": [
         299.0,
         15.0
@@ -299,7 +299,7 @@
       "expected_valid": false,
       "actual_valid": false,
       "passed": true,
-      "latency_ms": 0.12,
+      "latency_ms": 0.121,
       "unverified_numbers": [
         8.5,
         92.0
@@ -328,7 +328,7 @@
       "expected_valid": false,
       "actual_valid": false,
       "passed": true,
-      "latency_ms": 0.157,
+      "latency_ms": 0.158,
       "unverified_numbers": [],
       "regional_ok": false,
       "notes": ""
@@ -341,7 +341,7 @@
       "expected_valid": false,
       "actual_valid": false,
       "passed": true,
-      "latency_ms": 0.112,
+      "latency_ms": 0.113,
       "unverified_numbers": [],
       "regional_ok": false,
       "notes": ""
@@ -354,7 +354,7 @@
       "expected_valid": false,
       "actual_valid": false,
       "passed": true,
-      "latency_ms": 0.175,
+      "latency_ms": 0.178,
       "unverified_numbers": [],
       "regional_ok": false,
       "notes": ""
@@ -367,7 +367,7 @@
       "expected_valid": true,
       "actual_valid": true,
       "passed": true,
-      "latency_ms": 0.221,
+      "latency_ms": 0.243,
       "unverified_numbers": [],
       "regional_ok": true,
       "notes": ""
@@ -380,7 +380,7 @@
       "expected_valid": true,
       "actual_valid": true,
       "passed": true,
-      "latency_ms": 0.28,
+      "latency_ms": 0.286,
       "unverified_numbers": [],
       "regional_ok": true,
       "notes": ""
@@ -393,7 +393,7 @@
       "expected_valid": false,
       "actual_valid": false,
       "passed": true,
-      "latency_ms": 0.124,
+      "latency_ms": 0.118,
       "unverified_numbers": [
         92.0,
         55.0
@@ -409,7 +409,7 @@
       "expected_valid": false,
       "actual_valid": false,
       "passed": true,
-      "latency_ms": 0.087,
+      "latency_ms": 0.086,
       "unverified_numbers": [
         120.0
       ],

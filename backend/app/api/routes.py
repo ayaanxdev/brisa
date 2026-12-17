@@ -8,6 +8,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.config import APP_SERVICE_SLUG
 from app.core.aqi import compute_dual_aqi
 from app.core.claimguard import (
     FactGraph,
@@ -19,7 +20,11 @@ from app.core.claimguard import (
 from app.core.fusion import fuse_station_readings
 from app.evals.claimguard_eval import SUMMARY_OUTPUT_PATH
 from app.services.firms import fetch_nearby_hotspots, fetch_nearby_hotspots_with_wind
-from app.services.open_meteo import fetch_open_meteo_bundle
+from app.services.open_meteo import (
+    extract_pm25_trend_and_cleanest_window,
+    extract_six_pollutants,
+    fetch_open_meteo_bundle,
+)
 from app.services.openaq import fetch_nearby_pm25_stations
 
 router = APIRouter()
@@ -47,16 +52,30 @@ def _optional_float(value: Any, *, allow_negative: bool = False) -> float | None
     return result
 
 
-@router.get("/api/v1/health")
+@router.get(
+    "/api/v1/health",
+    tags=["System"],
+    summary="Service health check",
+    description="Verify backend service availability and active runtime phase.",
+)
 async def health() -> dict[str, str]:
     return {
         "status": "ok",
-        "service": "brisa-backend",
+        "service": APP_SERVICE_SLUG,
         "phase": "phase-1",
     }
 
 
-@router.get("/api/v1/air/current")
+@router.get(
+    "/api/v1/air/current",
+    tags=["Air Quality & Provenance"],
+    summary="Fused PM2.5, 48h trend, cleanest window, and 6-pollutant snapshot",
+    description=(
+        "Fuses fresh (<6h) OpenAQ ground sensors with wind-aware IDW, excludes spike "
+        "outliers, computes India NAQI and US EPA 2024 AQI, attaches NASA FIRMS upwind "
+        "hotspots, and extracts 48h PM2.5 trend, cleanest 2h walk window, and 6-pollutant telemetry."
+    ),
+)
 async def get_current_air(
     lat: float = Query(..., ge=-90.0, le=90.0),
     lon: float = Query(..., ge=-180.0, le=180.0),
@@ -104,6 +123,8 @@ async def get_current_air(
         so2=so2,
         co_mg_m3=co_mg_m3,
     )
+    pollutants = extract_six_pollutants(bundle, fused_pm25=fusion.fused_pm25)
+    trend_48h, cleanest_window_24h = extract_pm25_trend_and_cleanest_window(bundle)
 
     return {
         "coordinates": {"lat": lat, "lon": lon},
@@ -111,6 +132,10 @@ async def get_current_air(
         "cache_hit": bool(bundle.get("cache_hit", False)),
         "pm25_ug_m3": fusion.fused_pm25,
         "pm25_uncertainty_ug_m3": fusion.uncertainty_pm25,
+        "pm10_ug_m3": pm10,
+        "pollutants": pollutants,
+        "pm25_trend_48h": trend_48h,
+        "cleanest_window_24h": cleanest_window_24h,
         "wind": {
             "speed_ms": wind_speed,
             "from_deg": wind_from,
@@ -139,7 +164,12 @@ async def get_current_air(
     }
 
 
-@router.get("/api/v1/hotspots")
+@router.get(
+    "/api/v1/hotspots",
+    tags=["Thermal Plumes"],
+    summary="Nearby NASA FIRMS thermal hotspots",
+    description="Return VIIRS active thermal detections within radius_km ordered by distance.",
+)
 async def get_hotspots(
     lat: float = Query(..., ge=-90.0, le=90.0),
     lon: float = Query(..., ge=-180.0, le=180.0),
@@ -380,13 +410,27 @@ class AdvisoryResponse(BaseModel):
     fallback_reason: FallbackReason | None
 
 
-@router.post("/api/v1/air/advisory", response_model=AdvisoryResponse)
+@router.post(
+    "/api/v1/air/advisory",
+    response_model=AdvisoryResponse,
+    tags=["Advisory Engine"],
+    summary="Generate verified multilingual advisory",
+    description=(
+        "Generate an English, Hindi, Hinglish, or Kannada air-quality advisory grounded "
+        "in a typed FactGraph with slot and policy verification."
+    ),
+)
 async def post_air_advisory(payload: AdvisoryRequest) -> AdvisoryResponse:
     result = await generate_advisory(payload.to_fact_graph(), payload.language)
     return AdvisoryResponse(**asdict(result))
 
 
-@router.get("/api/v1/evals/claimguard")
+@router.get(
+    "/api/v1/evals/claimguard",
+    tags=["Evaluations"],
+    summary="Read latest multilingual advisory benchmark",
+    description="Return the latest offline verification benchmark metrics from latest_eval_summary.json.",
+)
 async def get_claimguard_eval_summary() -> dict[str, Any]:
     if not SUMMARY_OUTPUT_PATH.is_file():
         raise HTTPException(

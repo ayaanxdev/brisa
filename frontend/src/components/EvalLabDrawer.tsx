@@ -20,6 +20,7 @@ import type {
   HotspotsResponse,
 } from '../types/air'
 import { CRISIS_PRESETS } from '../data/samples'
+import { BRAND } from '../config/brand'
 import { DISPLAY_API_BASE, formatTelemetryEndpoint } from '../lib/api'
 
 interface EvalLabDrawerProps {
@@ -177,21 +178,21 @@ export function EvalLabDrawer({
           </span>
         </div>
 
-        {/* Crisis Replay Presets */}
+        {/* Atmospheric Stress-Test Lab Presets */}
         <div className="shrink-0 space-y-2.5 border-b border-white/[0.08] px-5 py-3.5">
           <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
             <span className="brisa-section-label inline-flex items-center gap-1.5">
               <Play aria-hidden="true" className="h-3 w-3 text-sky-400" />
-              Crisis Replay
+              {BRAND.stressLabTitle}
             </span>
             <span className="text-[11px] text-slate-300/85">
-              {activePreset ? activePreset.summary : 'One-click scenario replay'}
+              {activePreset ? activePreset.summary : 'One-click stress-test preset'}
             </span>
           </div>
           <div
             className="flex flex-wrap gap-1.5"
             role="group"
-            aria-label="Crisis replay scenarios"
+            aria-label={`${BRAND.stressLabTitle} scenarios`}
           >
             {CRISIS_PRESETS.map((preset) => {
               const active = mode === 'sample' && activePresetId === preset.id
@@ -215,16 +216,19 @@ export function EvalLabDrawer({
           </div>
         </div>
 
-        {/* ClaimGuard Eval Benchmark */}
+        {/* Advisory Engine Eval Benchmark */}
         {evalSummary && (
           <div className="shrink-0 space-y-2.5 border-b border-white/[0.08] px-5 py-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="brisa-section-label inline-flex items-center gap-1.5">
+              <span
+                title={BRAND.advisoryEngineName}
+                className="brisa-section-label inline-flex items-center gap-1.5"
+              >
                 <ShieldCheck
                   aria-hidden="true"
                   className="h-3.5 w-3.5 text-emerald-400"
                 />
-                ClaimGuard Eval
+                {BRAND.advisoryEvalTitle}
               </span>
               <span className="tabular-nums text-[11px] text-slate-300">
                 {evalSummary.total_cases} cases · {evalSummary.languages.length}{' '}

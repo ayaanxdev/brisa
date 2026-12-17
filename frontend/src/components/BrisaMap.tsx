@@ -1,14 +1,28 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import {
+  Bookmark,
+  Check,
+  Compass,
+  Copy,
+  Flame,
+  MapPin,
+  Plus,
+  Wind,
+  X,
+} from 'lucide-react'
 import maplibregl, {
   type GeoJSONSource,
   type Map as MapLibreMap,
   type Marker,
   type StyleSpecification,
 } from 'maplibre-gl'
+import { BRAND } from '../config/brand'
 import type { CurrentAirResponse, HotspotItem } from '../types/air'
 import {
   buildSmokeConeCoords,
   buildUpwindSectorCoords,
+  compassLabel,
+  formatHotspotAttributionBrief,
   isWithinUpwindCone,
 } from '../lib/geo'
 
@@ -53,7 +67,7 @@ function buildFallbackDarkStyle(): StyleSpecification {
 
   return {
     version: 8,
-    name: 'Brisa Fallback Dark Spatial Grid',
+    name: `${BRAND.name} Fallback Dark Spatial Grid`,
     sources: {
       graticule: {
         type: 'geojson',
@@ -95,6 +109,58 @@ function buildFallbackDarkStyle(): StyleSpecification {
   }
 }
 
+interface PinnedPlace {
+  id: string
+  label: string
+  lat: number
+  lon: number
+}
+
+const PINNED_PLACES_KEY = 'brisa.pinned_places.v1'
+const MAX_PINNED_PLACES = 4
+const QUICK_PIN_LABELS = ['Home', 'Work', 'Campus', 'Park'] as const
+
+function loadPinnedPlaces(): PinnedPlace[] {
+  if (typeof window === 'undefined') return []
+  try {
+    const raw = window.localStorage.getItem(PINNED_PLACES_KEY)
+    if (!raw) return []
+    const parsed: unknown = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return []
+    return parsed
+      .filter((item): item is PinnedPlace => {
+        if (typeof item !== 'object' || item === null) return false
+        const r = item as Record<string, unknown>
+        return (
+          typeof r.id === 'string' &&
+          r.id.length > 0 &&
+          typeof r.label === 'string' &&
+          r.label.trim().length > 0 &&
+          typeof r.lat === 'number' &&
+          Number.isFinite(r.lat) &&
+          r.lat >= -90 &&
+          r.lat <= 90 &&
+          typeof r.lon === 'number' &&
+          Number.isFinite(r.lon) &&
+          r.lon >= -180 &&
+          r.lon <= 180
+        )
+      })
+      .slice(0, MAX_PINNED_PLACES)
+  } catch {
+    return []
+  }
+}
+
+function savePinnedPlaces(places: PinnedPlace[]): void {
+  if (typeof window === 'undefined') return
+  try {
+    window.localStorage.setItem(PINNED_PLACES_KEY, JSON.stringify(places))
+  } catch {
+    // Storage quota or restricted mode
+  }
+}
+
 interface BrisaMapProps {
   target: { lat: number; lon: number; zoom?: number }
   air: CurrentAirResponse | null
@@ -102,12 +168,22 @@ interface BrisaMapProps {
   drawerOpen: boolean
   panelCollapsed: boolean
   onSelectCoord: (lat: number, lon: number) => void
+  onRefreshTarget?: () => void
   onMapStyleStatus: (status: 'openfreemap' | 'fallback') => void
 }
 
 const EMPTY_FC: GeoJSON.FeatureCollection = {
   type: 'FeatureCollection',
   features: [],
+}
+
+function isSameHotspot(a: HotspotItem, b: HotspotItem): boolean {
+  return (
+    Math.abs(a.latitude - b.latitude) < 1e-4 &&
+    Math.abs(a.longitude - b.longitude) < 1e-4 &&
+    (a.acq_date ?? '') === (b.acq_date ?? '') &&
+    (a.acq_time ?? '') === (b.acq_time ?? '')
+  )
 }
 
 function escapeHtml(text: string): string {
@@ -138,6 +214,7 @@ export function BrisaMap({
   drawerOpen,
   panelCollapsed,
   onSelectCoord,
+  onRefreshTarget,
   onMapStyleStatus,
 }: BrisaMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null)
@@ -149,6 +226,22 @@ export function BrisaMap({
   onSelectCoordRef.current = onSelectCoord
   const onStyleStatusRef = useRef(onMapStyleStatus)
   onStyleStatusRef.current = onMapStyleStatus
+
+  const [selectedHotspot, setSelectedHotspot] = useState<HotspotItem | null>(
+    null,
+  )
+  const [hotspotScreenPos, setHotspotScreenPos] = useState<{
+    x: number
+    y: number
+  } | null>(null)
+  const [copiedBrief, setCopiedBrief] = useState(false)
+
+  const [pinnedPlaces, setPinnedPlaces] = useState<PinnedPlace[]>(() =>
+    loadPinnedPlaces(),
+  )
+  const [pinFormOpen, setPinFormOpen] = useState(false)
+  const [pinLabelInput, setPinLabelInput] = useState('')
+  const pinInputRef = useRef<HTMLInputElement | null>(null)
 
   // Initialize MapLibre once
   useEffect(() => {
@@ -316,7 +409,13 @@ export function BrisaMap({
 
     map.on('click', (evt) => {
       const targetEl = evt.originalEvent.target as HTMLElement | null
-      if (targetEl?.closest('.maplibregl-marker')) return
+      if (
+        targetEl?.closest('.maplibregl-marker') ||
+        targetEl?.closest('.maplibregl-popup')
+      ) {
+        return
+      }
+      setSelectedHotspot(null)
       onSelectCoordRef.current(evt.lngLat.lat, evt.lngLat.lng)
     })
 
@@ -605,7 +704,7 @@ export function BrisaMap({
         )
       }
 
-      // NASA FIRMS hotspots markers
+      // NASA FIRMS hotspots markers (click opens React dark-glass Attribution Brief popover)
       for (const h of activeHotspots) {
         const upwind = isWithinUpwindCone(
           target.lat,
@@ -615,10 +714,15 @@ export function BrisaMap({
           windFrom,
           60,
         )
-        const el = document.createElement('div')
-        el.className = 'cursor-pointer select-none'
+        const el = document.createElement('button')
+        el.type = 'button'
+        el.className = 'cursor-pointer select-none focus:outline-none'
+        el.setAttribute(
+          'aria-label',
+          `Inspect NASA FIRMS hotspot at ${h.distance_km.toFixed(1)} km, ${Math.round(h.bearing_from_target_deg)} degrees`,
+        )
         el.innerHTML = `
-          <div class="flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold tabular-nums backdrop-blur-md shadow-[0_6px_18px_rgba(0,0,0,0.55)] ${
+          <div class="flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold tabular-nums backdrop-blur-md shadow-[0_6px_18px_rgba(0,0,0,0.55)] transition-transform duration-150 hover:scale-105 ${
             upwind
               ? 'bg-rose-950/90 border border-rose-400/70 text-rose-100'
               : 'bg-amber-950/90 border border-amber-400/60 text-amber-100'
@@ -627,18 +731,14 @@ export function BrisaMap({
             <span>${h.frp != null ? `${h.frp.toFixed(0)} MW` : 'FIRMS'}</span>
           </div>
         `
-        const popup = new maplibregl.Popup({ offset: 12, closeButton: false }).setHTML(`
-          <div class="text-xs space-y-1 tabular-nums">
-            <div class="font-semibold text-amber-200">NASA FIRMS Thermal Hotspot</div>
-            <div class="text-slate-200">FRP: <span class="font-semibold">${h.frp ?? '--'} MW</span> · Brightness: ${h.brightness ?? '--'} K</div>
-            <div class="text-slate-300">${h.distance_km} km · Bearing ${h.bearing_from_target_deg}° · ${h.satellite ?? 'VIIRS'}</div>
-            ${upwind ? '<div class="text-rose-300 font-medium">Upwind of target (±60° plume risk)</div>' : ''}
-          </div>
-        `)
+        el.addEventListener('click', (evt) => {
+          evt.stopPropagation()
+          setCopiedBrief(false)
+          setSelectedHotspot(h)
+        })
         markersRef.current.push(
           new maplibregl.Marker({ element: el, anchor: 'center' })
             .setLngLat([h.longitude, h.latitude])
-            .setPopup(popup)
             .addTo(map),
         )
       }
@@ -655,11 +755,430 @@ export function BrisaMap({
     }
   }, [air, hotspots, target.lat, target.lon])
 
+  // Dismiss hotspot popover when queried target changes
+  useEffect(() => {
+    setSelectedHotspot(null)
+    setCopiedBrief(false)
+  }, [target.lat, target.lon])
+
+  // Reconcile selected hotspot whenever fresh hotspot data arrives
+  useEffect(() => {
+    if (!selectedHotspot) return
+    const matched = hotspots.find((h) => isSameHotspot(selectedHotspot, h))
+    if (matched) {
+      if (matched !== selectedHotspot) {
+        setSelectedHotspot(matched)
+      }
+    } else {
+      setSelectedHotspot(null)
+      setCopiedBrief(false)
+    }
+  }, [hotspots, selectedHotspot])
+
+  // Track selected hotspot projected position across map pan/zoom
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map || !selectedHotspot) {
+      setHotspotScreenPos(null)
+      return
+    }
+    const updatePosition = () => {
+      const pt = map.project([selectedHotspot.longitude, selectedHotspot.latitude])
+      setHotspotScreenPos({ x: pt.x, y: pt.y })
+    }
+    updatePosition()
+    map.on('move', updatePosition)
+    map.on('resize', updatePosition)
+    return () => {
+      map.off('move', updatePosition)
+      map.off('resize', updatePosition)
+    }
+  }, [selectedHotspot])
+
+  // Close hotspot popover or pin composer on Escape
+  useEffect(() => {
+    if (!selectedHotspot && !pinFormOpen) return
+    const onKeyDown = (evt: KeyboardEvent) => {
+      if (evt.key === 'Escape') {
+        if (pinFormOpen) setPinFormOpen(false)
+        else setSelectedHotspot(null)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [selectedHotspot, pinFormOpen])
+
+  useEffect(() => {
+    if (pinFormOpen) {
+      pinInputRef.current?.focus()
+    }
+  }, [pinFormOpen])
+
+  const windFromDeg = air?.wind.from_deg ?? null
+  const windSpeedMs = air?.wind.speed_ms ?? null
+
+  const selectedHotspotUpwind = useMemo(() => {
+    if (!selectedHotspot) return false
+    return isWithinUpwindCone(
+      target.lat,
+      target.lon,
+      selectedHotspot.latitude,
+      selectedHotspot.longitude,
+      windFromDeg,
+      60,
+    )
+  }, [selectedHotspot, target.lat, target.lon, windFromDeg])
+
+  const handleCopyAttributionBrief = async () => {
+    if (!selectedHotspot) return
+    const brief = formatHotspotAttributionBrief({
+      targetLat: target.lat,
+      targetLon: target.lon,
+      distanceKm: selectedHotspot.distance_km,
+      bearingDeg: selectedHotspot.bearing_from_target_deg,
+      intersectsUpwind: selectedHotspotUpwind,
+      windSpeedMs,
+      windFromDeg,
+      frpMw: selectedHotspot.frp,
+      satellite: selectedHotspot.satellite,
+      acqDate: selectedHotspot.acq_date,
+      acqTime: selectedHotspot.acq_time,
+    })
+    try {
+      await navigator.clipboard.writeText(brief)
+      setCopiedBrief(true)
+      window.setTimeout(() => setCopiedBrief(false), 1800)
+    } catch {
+      // Clipboard may be unavailable in restricted contexts
+    }
+  }
+
+  const isTargetPinned = useMemo(
+    () =>
+      pinnedPlaces.some(
+        (p) =>
+          Math.abs(p.lat - target.lat) < 0.002 &&
+          Math.abs(p.lon - target.lon) < 0.002,
+      ),
+    [pinnedPlaces, target.lat, target.lon],
+  )
+
+  const handleSavePin = (rawLabel?: string) => {
+    const label = (rawLabel ?? pinLabelInput).trim().slice(0, 18)
+    if (!label || pinnedPlaces.length >= MAX_PINNED_PLACES || isTargetPinned) {
+      return
+    }
+    const next: PinnedPlace[] = [
+      ...pinnedPlaces,
+      {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        label,
+        lat: Number(target.lat.toFixed(4)),
+        lon: Number(target.lon.toFixed(4)),
+      },
+    ]
+    setPinnedPlaces(next)
+    savePinnedPlaces(next)
+    setPinLabelInput('')
+    setPinFormOpen(false)
+  }
+
+  const handleUnpin = (id: string) => {
+    const next = pinnedPlaces.filter((p) => p.id !== id)
+    setPinnedPlaces(next)
+    savePinnedPlaces(next)
+  }
+
+  const handleJumpPinned = (place: PinnedPlace) => {
+    const sameSpot =
+      Math.abs(place.lat - target.lat) < 1e-4 &&
+      Math.abs(place.lon - target.lon) < 1e-4
+    onSelectCoord(place.lat, place.lon)
+    if (sameSpot) {
+      onRefreshTarget?.()
+    }
+  }
+
+  const clampedPopoverStyle = useMemo(() => {
+    if (!hotspotScreenPos || typeof window === 'undefined') return undefined
+    const cardW = 304
+    const cardH = 236
+    const left = Math.min(
+      Math.max(16, hotspotScreenPos.x - cardW / 2),
+      Math.max(16, window.innerWidth - cardW - 16),
+    )
+    const preferAbove = hotspotScreenPos.y - cardH - 22
+    const top =
+      preferAbove >= 76
+        ? preferAbove
+        : Math.min(
+            hotspotScreenPos.y + 22,
+            Math.max(76, window.innerHeight - cardH - 20),
+          )
+    return { left: `${left}px`, top: `${top}px` }
+  }, [hotspotScreenPos])
+
+  const desktopLeftInset = panelCollapsed ? 'lg:left-6' : 'lg:left-[420px]'
+  const desktopRightInset = drawerOpen ? 'lg:right-[468px]' : 'lg:right-16'
+
   return (
-    <div
-      ref={containerRef}
-      className="fixed inset-0 h-full w-full bg-[#060a12]"
-      aria-label="Brisa interactive air quality map"
-    />
+    <>
+      <div
+        ref={containerRef}
+        className="fixed inset-0 h-full w-full bg-[#060a12]"
+        aria-label={`${BRAND.name} interactive air quality map`}
+      />
+
+      {/* Upwind Attribution Brief Popover on FIRMS Hotspot Click */}
+      {selectedHotspot && clampedPopoverStyle && (
+        <div
+          role="dialog"
+          aria-label="FIRMS hotspot upwind attribution brief"
+          style={clampedPopoverStyle}
+          className="glass-panel pointer-events-auto fixed z-20 w-[304px] rounded-2xl p-3.5 text-slate-100"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-200">
+                <Flame aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">NASA FIRMS Hotspot</span>
+              </div>
+              <div className="mt-0.5 tabular-nums text-[11px] text-slate-300">
+                {selectedHotspot.satellite ?? 'VIIRS'}
+                {selectedHotspot.acq_date
+                  ? ` · ${selectedHotspot.acq_date}`
+                  : ''}
+                {selectedHotspot.acq_time
+                  ? ` ${selectedHotspot.acq_time} UTC`
+                  : ''}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSelectedHotspot(null)}
+              className="brisa-icon-btn h-7 w-7 shrink-0"
+              aria-label="Close hotspot attribution popover"
+            >
+              <X aria-hidden="true" className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          <div className="mt-2.5 grid grid-cols-2 gap-2 border-y border-white/[0.08] py-2.5 text-xs tabular-nums">
+            <div>
+              <div className="text-[10px] uppercase tracking-wider text-slate-400">
+                Distance
+              </div>
+              <div className="mt-0.5 font-semibold text-white">
+                {selectedHotspot.distance_km.toFixed(1)} km
+              </div>
+            </div>
+            <div>
+              <div className="text-[10px] uppercase tracking-wider text-slate-400">
+                Bearing
+              </div>
+              <div className="mt-0.5 inline-flex items-center gap-1 font-semibold text-white">
+                <Compass
+                  aria-hidden="true"
+                  className="h-3 w-3 text-sky-300"
+                />
+                {Math.round(selectedHotspot.bearing_from_target_deg)}°{' '}
+                {compassLabel(selectedHotspot.bearing_from_target_deg)}
+              </div>
+            </div>
+            <div>
+              <div className="text-[10px] uppercase tracking-wider text-slate-400">
+                Live Wind
+              </div>
+              <div className="mt-0.5 inline-flex items-center gap-1 text-slate-200">
+                <Wind aria-hidden="true" className="h-3 w-3 text-sky-400" />
+                {windSpeedMs != null ? `${windSpeedMs.toFixed(1)} m/s` : '--'}
+              </div>
+            </div>
+            <div>
+              <div className="text-[10px] uppercase tracking-wider text-slate-400">
+                Radiative Power
+              </div>
+              <div className="mt-0.5 text-slate-200">
+                {selectedHotspot.frp != null
+                  ? `${selectedHotspot.frp.toFixed(1)} MW`
+                  : '-- MW'}
+              </div>
+            </div>
+          </div>
+
+          <div className="mt-2.5 flex items-center justify-between gap-2">
+            <span
+              className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[10px] font-medium ${
+                windFromDeg == null
+                  ? 'border-white/[0.12] bg-white/[0.05] text-slate-300'
+                  : selectedHotspotUpwind
+                    ? 'border-rose-400/45 bg-rose-500/16 text-rose-200'
+                    : 'border-white/[0.12] bg-white/[0.05] text-slate-300'
+              }`}
+            >
+              {windFromDeg == null
+                ? 'Wind direction unavailable'
+                : selectedHotspotUpwind
+                  ? 'Intersects ±60° upwind sector'
+                  : 'Outside ±60° upwind sector'}
+            </span>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => void handleCopyAttributionBrief()}
+            className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-full border border-sky-400/40 bg-sky-500/20 px-3 py-1.5 text-xs font-medium text-sky-100 transition-colors hover:bg-sky-500/30"
+          >
+            {copiedBrief ? (
+              <>
+                <Check
+                  aria-hidden="true"
+                  className="h-3.5 w-3.5 text-emerald-300"
+                />
+                <span>Copied Attribution Brief</span>
+              </>
+            ) : (
+              <>
+                <Copy aria-hidden="true" className="h-3.5 w-3.5" />
+                <span>Copy Attribution Brief</span>
+              </>
+            )}
+          </button>
+        </div>
+      )}
+
+      {/* Zero-Login Pinned Places Bar (localStorage, max 4) */}
+      <div
+        className={`pointer-events-none fixed bottom-4 inset-x-4 z-10 flex flex-col items-center gap-2 ${desktopLeftInset} ${desktopRightInset}`}
+      >
+        {pinFormOpen && (
+          <form
+            onSubmit={(evt) => {
+              evt.preventDefault()
+              handleSavePin()
+            }}
+            className="glass-pill pointer-events-auto flex flex-wrap items-center gap-1.5 rounded-2xl px-3 py-2 text-xs text-slate-100"
+          >
+            <input
+              ref={pinInputRef}
+              type="text"
+              maxLength={18}
+              value={pinLabelInput}
+              onChange={(evt) => setPinLabelInput(evt.target.value)}
+              placeholder="Label (e.g. Home)"
+              aria-label="Pinned place label"
+              className="w-32 rounded-full border border-white/[0.14] bg-slate-950/80 px-2.5 py-1 text-xs text-white placeholder:text-slate-400 focus:border-sky-400/60 focus:outline-none"
+            />
+            <div className="flex items-center gap-1">
+              {QUICK_PIN_LABELS.map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => handleSavePin(preset)}
+                  className="rounded-full border border-white/[0.1] bg-white/[0.05] px-2 py-0.5 text-[11px] text-slate-200 transition-colors hover:bg-white/[0.14] hover:text-white"
+                >
+                  {preset}
+                </button>
+              ))}
+            </div>
+            <button
+              type="submit"
+              disabled={!pinLabelInput.trim()}
+              className="rounded-full border border-sky-400/45 bg-sky-500/25 px-2.5 py-1 text-[11px] font-medium text-sky-100 transition-colors hover:bg-sky-500/35 disabled:opacity-40"
+            >
+              Save
+            </button>
+            <button
+              type="button"
+              onClick={() => setPinFormOpen(false)}
+              className="brisa-icon-btn h-6 w-6"
+              aria-label="Cancel pinning location"
+            >
+              <X aria-hidden="true" className="h-3.5 w-3.5" />
+            </button>
+          </form>
+        )}
+
+        <nav
+          aria-label="Pinned places"
+          className="glass-pill pointer-events-auto flex max-w-full flex-wrap items-center gap-1.5 rounded-full px-3 py-1.5 text-xs text-slate-100"
+        >
+          <span className="inline-flex items-center gap-1 pr-1 text-[10px] font-semibold uppercase tracking-[0.11em] text-slate-300">
+            <Bookmark aria-hidden="true" className="h-3 w-3 text-sky-400" />
+            <span className="hidden sm:inline">Pinned</span>
+          </span>
+
+          {pinnedPlaces.map((place) => {
+            const active =
+              Math.abs(place.lat - target.lat) < 0.002 &&
+              Math.abs(place.lon - target.lon) < 0.002
+            return (
+              <div
+                key={place.id}
+                className={`inline-flex items-center rounded-full border transition-colors ${
+                  active
+                    ? 'border-sky-400/50 bg-sky-500/22 text-sky-100'
+                    : 'border-white/[0.12] bg-white/[0.04] text-slate-200'
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => handleJumpPinned(place)}
+                  aria-pressed={active}
+                  aria-label={`Jump to pinned place ${place.label} (${place.lat.toFixed(4)}, ${place.lon.toFixed(4)})`}
+                  className="inline-flex items-center gap-1 rounded-l-full py-0.5 pl-2.5 pr-1.5 text-[11px] font-medium hover:text-white"
+                >
+                  <MapPin aria-hidden="true" className="h-3 w-3 text-sky-300" />
+                  <span>{place.label}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleUnpin(place.id)}
+                  aria-label={`Unpin ${place.label}`}
+                  title={`Unpin ${place.label}`}
+                  className="inline-flex h-5 w-5 items-center justify-center rounded-r-full pr-0.5 text-slate-400 transition-colors hover:text-rose-300"
+                >
+                  <X aria-hidden="true" className="h-3 w-3" />
+                </button>
+              </div>
+            )
+          })}
+
+          {pinnedPlaces.length === 0 && !pinFormOpen && (
+            <span className="px-1 text-[11px] text-slate-400">
+              No places pinned
+            </span>
+          )}
+
+          <button
+            type="button"
+            disabled={
+              pinnedPlaces.length >= MAX_PINNED_PLACES || isTargetPinned
+            }
+            onClick={() => {
+              setPinLabelInput('')
+              setPinFormOpen((prev) => !prev)
+            }}
+            title={
+              pinnedPlaces.length >= MAX_PINNED_PLACES
+                ? 'Maximum 4 pinned places reached'
+                : isTargetPinned
+                  ? 'Current coordinate is already pinned'
+                  : 'Pin current coordinate'
+            }
+            className="inline-flex items-center gap-1 rounded-full border border-white/[0.12] bg-white/[0.06] px-2.5 py-0.5 text-[11px] font-medium text-slate-100 transition-colors hover:bg-white/[0.14] disabled:cursor-not-allowed disabled:opacity-45"
+          >
+            <Plus aria-hidden="true" className="h-3 w-3 text-sky-300" />
+            <span>
+              {isTargetPinned
+                ? 'Pinned'
+                : pinnedPlaces.length >= MAX_PINNED_PLACES
+                  ? '4/4'
+                  : 'Pin Place'}
+            </span>
+          </button>
+        </nav>
+      </div>
+    </>
   )
 }

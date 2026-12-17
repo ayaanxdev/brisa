@@ -2,6 +2,7 @@ import {
   Activity,
   Ban,
   ChevronUp,
+  Clock,
   Eye,
   Flame,
   Gauge,
@@ -22,11 +23,14 @@ import {
   XAxis,
   YAxis,
 } from 'recharts'
+import { BRAND } from '../config/brand'
 import type {
   AdvisoryLanguage,
   AirAdvisoryResponse,
+  CleanestWindow,
   CurrentAirResponse,
   HotspotItem,
+  Pm25TrendPoint,
 } from '../types/air'
 import {
   formatRejectionReason,
@@ -42,6 +46,161 @@ const ADVISORY_LANGUAGES: { id: AdvisoryLanguage; label: string }[] = [
   { id: 'hinglish', label: 'Hinglish' },
   { id: 'kn', label: 'ಕನ್ನಡ' },
 ]
+
+// Slice location-local YYYY-MM-DDTHH:MM strings directly to avoid browser-timezone drift.
+function formatHourShort(isoTime: string): string {
+  const tPart = isoTime.split('T')[1]
+  return tPart ? tPart.slice(0, 5) : isoTime
+}
+
+function toLocalWallMinuteKey(isoTime: string): string {
+  return isoTime.trim().slice(0, 16)
+}
+
+function TrendSparkline48h({
+  points,
+  cleanestWindow,
+}: {
+  points: Pm25TrendPoint[]
+  cleanestWindow: CleanestWindow | null | undefined
+}) {
+  if (points.length < 2) return null
+
+  const width = 320
+  const height = 56
+  const padX = 4
+  const padY = 6
+  const plotW = width - padX * 2
+  const plotH = height - padY * 2
+
+  const values = points.map((p) => p.pm25_ug_m3)
+  const minVal = Math.min(...values)
+  const maxVal = Math.max(...values)
+  const span = Math.max(1, maxVal - minVal)
+
+  const xForIdx = (idx: number) =>
+    padX + (idx / Math.max(1, points.length - 1)) * plotW
+  const yForVal = (val: number) =>
+    padY + plotH - ((val - minVal) / span) * plotH
+
+  const pathD = points
+    .map(
+      (pt, i) =>
+        `${i === 0 ? 'M' : 'L'}${xForIdx(i).toFixed(1)},${yForVal(pt.pm25_ug_m3).toFixed(1)}`,
+    )
+    .join(' ')
+
+  const areaD = `${pathD} L${xForIdx(points.length - 1).toFixed(1)},${(padY + plotH).toFixed(1)} L${xForIdx(0).toFixed(1)},${(padY + plotH).toFixed(1)} Z`
+
+  const firstForecastIdx = points.findIndex((p) => p.is_forecast)
+  const nowIdx =
+    firstForecastIdx > 0
+      ? firstForecastIdx - 1
+      : firstForecastIdx === 0
+        ? 0
+        : points.length - 1
+  const nowX = xForIdx(nowIdx)
+
+  let winStartIdx = -1
+  let winEndIdx = -1
+  let winDotIdx = -1
+  if (cleanestWindow) {
+    const startKey = toLocalWallMinuteKey(cleanestWindow.start_time)
+    const endKey = toLocalWallMinuteKey(cleanestWindow.end_time)
+    const firstKey = toLocalWallMinuteKey(points[0].time)
+    const lastKey = toLocalWallMinuteKey(points[points.length - 1].time)
+
+    if (endKey > firstKey && startKey <= lastKey) {
+      const foundStart = points.findIndex(
+        (p) => toLocalWallMinuteKey(p.time) >= startKey,
+      )
+      winStartIdx = foundStart >= 0 ? foundStart : 0
+
+      const foundEnd = points.findIndex(
+        (p) => toLocalWallMinuteKey(p.time) >= endKey,
+      )
+      winEndIdx = foundEnd >= 0 ? foundEnd : points.length - 1
+
+      winDotIdx = points.findIndex(
+        (p) => toLocalWallMinuteKey(p.time) === startKey,
+      )
+    }
+  }
+
+  return (
+    <div className="space-y-1">
+      <svg
+        viewBox={`0 0 ${width} ${height}`}
+        className="h-14 w-full overflow-visible"
+        role="img"
+        aria-label={`48-hour PM2.5 trend from ${minVal.toFixed(1)} to ${maxVal.toFixed(1)} micrograms per cubic meter`}
+      >
+        <defs>
+          <linearGradient id="brisa-trend-fill" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="#38bdf8" stopOpacity="0.24" />
+            <stop offset="100%" stopColor="#38bdf8" stopOpacity="0.01" />
+          </linearGradient>
+        </defs>
+
+        {winStartIdx >= 0 && winEndIdx > winStartIdx && (
+          <rect
+            x={xForIdx(winStartIdx)}
+            y={padY - 2}
+            width={Math.max(6, xForIdx(winEndIdx) - xForIdx(winStartIdx))}
+            height={plotH + 4}
+            rx={3}
+            fill="rgba(52, 211, 153, 0.16)"
+          />
+        )}
+
+        <path d={areaD} fill="url(#brisa-trend-fill)" />
+        <path
+          d={pathD}
+          fill="none"
+          stroke="#38bdf8"
+          strokeWidth={1.6}
+          strokeLinejoin="round"
+          strokeLinecap="round"
+        />
+
+        <line
+          x1={nowX}
+          y1={padY - 2}
+          x2={nowX}
+          y2={padY + plotH + 2}
+          stroke="rgba(255, 255, 255, 0.25)"
+          strokeWidth={1}
+          strokeDasharray="2 3"
+        />
+        <circle
+          cx={nowX}
+          cy={yForVal(points[nowIdx].pm25_ug_m3)}
+          r={2.5}
+          fill="#38bdf8"
+          stroke="#06090f"
+          strokeWidth={1.2}
+        />
+
+        {winDotIdx >= 0 && (
+          <circle
+            cx={xForIdx(winDotIdx)}
+            cy={yForVal(points[winDotIdx].pm25_ug_m3)}
+            r={2.6}
+            fill="#34d399"
+            stroke="#06090f"
+            strokeWidth={1.2}
+          />
+        )}
+      </svg>
+
+      <div className="flex items-center justify-between text-[10px] tabular-nums text-slate-400">
+        <span>-24h</span>
+        <span className="text-slate-300">Now</span>
+        <span>+24h</span>
+      </div>
+    </div>
+  )
+}
 
 interface AirTelemetryPanelProps {
   air: CurrentAirResponse | null
@@ -408,7 +567,129 @@ export function AirTelemetryPanel({
         </div>
       </div>
 
-      {/* ClaimGuard Multilingual Advisory */}
+      {/* 48h Sparkline, Cleanest Walk Window & 6-Pollutant Snapshot */}
+      {air && (
+        <div className="space-y-3 border-b border-white/[0.08] px-5 py-3.5">
+          {air.cleanest_window_24h && (
+            <div className="flex items-center justify-between gap-3 rounded-2xl border border-emerald-400/25 bg-emerald-500/[0.08] px-3 py-2 text-xs tabular-nums">
+              <div className="flex min-w-0 items-center gap-2">
+                <Clock
+                  aria-hidden="true"
+                  className="h-3.5 w-3.5 shrink-0 text-emerald-300"
+                />
+                <div className="min-w-0">
+                  <div className="text-[10px] font-semibold uppercase tracking-[0.09em] text-emerald-200/90">
+                    Cleanest Walk Window (24h)
+                  </div>
+                  <div className="truncate text-slate-100">
+                    {formatHourShort(air.cleanest_window_24h.start_time)}–
+                    {formatHourShort(air.cleanest_window_24h.end_time)}{' '}
+                    <span className="text-slate-300">
+                      ·{' '}
+                      {air.cleanest_window_24h.hours_ahead === 0
+                        ? 'Now'
+                        : `in ${air.cleanest_window_24h.hours_ahead}h`}
+                    </span>
+                  </div>
+                </div>
+              </div>
+              <div className="shrink-0 text-right">
+                <div className="font-semibold text-emerald-200">
+                  {air.cleanest_window_24h.avg_pm25_ug_m3.toFixed(1)}
+                </div>
+                <div className="text-[10px] text-emerald-200/75">µg/m³</div>
+              </div>
+            </div>
+          )}
+
+          {air.pm25_trend_48h && air.pm25_trend_48h.length >= 2 && (
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums">
+                <span className="brisa-section-label">48h PM2.5 Trend</span>
+                <span className="text-slate-300">
+                  {Math.min(
+                    ...air.pm25_trend_48h.map((p) => p.pm25_ug_m3),
+                  ).toFixed(0)}
+                  –
+                  {Math.max(
+                    ...air.pm25_trend_48h.map((p) => p.pm25_ug_m3),
+                  ).toFixed(0)}{' '}
+                  µg/m³
+                </span>
+              </div>
+              <TrendSparkline48h
+                points={air.pm25_trend_48h}
+                cleanestWindow={air.cleanest_window_24h}
+              />
+            </div>
+          )}
+
+          {air.pollutants && (
+            <div className="space-y-1.5">
+              <div className="brisa-section-label">6-Pollutant Snapshot</div>
+              <div className="grid grid-cols-3 gap-px overflow-hidden rounded-2xl border border-white/[0.08] bg-white/[0.08] tabular-nums">
+                {(
+                  [
+                    {
+                      key: 'PM2.5',
+                      value: air.pollutants.pm25_ug_m3,
+                      decimals: 1,
+                      unit: 'µg/m³',
+                    },
+                    {
+                      key: 'PM10',
+                      value: air.pollutants.pm10_ug_m3,
+                      decimals: 1,
+                      unit: 'µg/m³',
+                    },
+                    {
+                      key: 'O₃',
+                      value: air.pollutants.o3_ug_m3,
+                      decimals: 1,
+                      unit: 'µg/m³',
+                    },
+                    {
+                      key: 'NO₂',
+                      value: air.pollutants.no2_ug_m3,
+                      decimals: 1,
+                      unit: 'µg/m³',
+                    },
+                    {
+                      key: 'SO₂',
+                      value: air.pollutants.so2_ug_m3,
+                      decimals: 1,
+                      unit: 'µg/m³',
+                    },
+                    {
+                      key: 'CO',
+                      value: air.pollutants.co_mg_m3,
+                      decimals: 2,
+                      unit: 'mg/m³',
+                    },
+                  ] as const
+                ).map((item) => (
+                  <div
+                    key={item.key}
+                    className="bg-[#080d18]/95 px-2.5 py-1.5"
+                  >
+                    <div className="text-[10px] font-medium text-slate-400">
+                      {item.key}
+                    </div>
+                    <div className="mt-0.5 text-xs font-semibold text-slate-100">
+                      {item.value != null ? item.value.toFixed(item.decimals) : '--'}{' '}
+                      <span className="text-[10px] font-normal text-slate-400">
+                        {item.unit}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Verified Multilingual Advisory Engine */}
       <div className="space-y-3 border-b border-white/[0.08] px-5 py-4">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5">
@@ -416,7 +697,12 @@ export function AirTelemetryPanel({
               aria-hidden="true"
               className="h-3.5 w-3.5 text-sky-400"
             />
-            <h2 className="brisa-section-label">ClaimGuard Advisory</h2>
+            <h2
+              title={BRAND.advisoryEngineName}
+              className="brisa-section-label"
+            >
+              {BRAND.advisoryPanelTitle}
+            </h2>
           </div>
 
           {advisory && (

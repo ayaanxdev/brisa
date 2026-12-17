@@ -1,72 +1,83 @@
-# Brisa — Spatial Air Quality Telemetry, Plume Provenance & ClaimGuard AI
+# Brisa — Spatial Air Quality Telemetry & Plume Provenance
 
 ![Brisa Architecture](docs/architecture.svg)
 
-Brisa is a spatial air-quality intelligence and provenance workbench built with **FastAPI**, **React 19**, **MapLibre GL JS**, and **standard-library `sqlite3`**. Instead of surfacing an opaque single-number AQI from whichever monitoring station happens to be closest, Brisa traces every PM2.5 estimate back to wind-aligned ground station fusion, explicit stale/spike exclusions, upwind thermal fire plumes, and slot-verified multilingual health guidance.
+Brisa computes hyper-local PM2.5 estimates from OpenAQ ground stations, Open-Meteo atmospheric data, and NASA FIRMS fire detections. The backend uses **FastAPI** and standard-library **`sqlite3`**. The frontend uses **React 19** and **MapLibre GL JS**.
 
 ---
 
-## Why Wind-Aware Fusion Beats Nearest-Sensor AQI Apps
+## Wind-Aware Sensor Fusion
 
-Consumer weather and AQI apps typically snap to the single nearest sensor—even when that sensor sits downwind, reads an unverified mechanical spike, or stopped reporting hours ago.
+Most air-quality tools read only the nearest ground sensor. A single sensor can sit downwind, report a fault spike, or hold stale data.
 
-Brisa replaces nearest-sensor guessing with a transparent, verifiable fusion pipeline:
+Brisa applies four rules before it computes a neighborhood PM2.5 value:
 
-- **Strict Freshness Gate:** Ground readings from OpenAQ v3 older than **6 hours** are excluded (`stale_or_invalid`) and surfaced with crossed-out provenance rather than silently interpolated.
-- **Spike Outlier Rejection:** Any station reading exceeding both `3×` the local median and `+25 µg/m³` above the median is quarantined (`exceeds_3x_median_and_25_ug_m3`) so sensor faults cannot distort neighborhood estimates.
-- **Wind-Aware Inverse Distance Weighting (IDW):** Base distance decay `1 / (d + 0.5)²` is modulated by `1 + 0.6 · cos(Δθ) · min(1, v / 5)` for stations within an upwind `±60°` cone relative to 10 m Open-Meteo wind vectors, prioritizing air masses actually blowing toward the queried coordinate.
-- **Honest Regional Fallback & Zero Synthetic Live Data:** When no valid ground stations exist within 25 km, Brisa explicitly labels the reading as a **Regional Estimate** (Open-Meteo CAMS) or **Unavailable**—never fabricating numbers on live endpoints.
-- **Upwind Thermal Plume Attribution:** Queries NASA FIRMS VIIRS active fire hotspots within 50 km, computing distance, bearing, FRP (MW), and `±60°` upwind alignment.
+- **Freshness Gate:** Exclude OpenAQ v3 readings older than **6 hours** (`stale_or_invalid`). Mark excluded stations on the map and in the telemetry list.
+- **Spike Rejection:** Reject any station that exceeds both `3×` the local median and `+25 µg/m³` above the median (`exceeds_3x_median_and_25_ug_m3`).
+- **Wind-Aware IDW:** Weight each valid station by `1 / (d + 0.5)²`. Multiply stations inside the `±60°` upwind cone by `1 + 0.6 · cos(Δθ) · min(1, v / 5)` using 10 m Open-Meteo wind vectors.
+- **Regional Fallback:** Label the output as **Regional Estimate** (Open-Meteo CAMS) or **Unavailable** when no valid ground stations exist within 25 km. Never generate synthetic data on live endpoints.
+- **Thermal Plume Attribution:** Query NASA FIRMS VIIRS hotspots within 50 km. Calculate distance, bearing, radiative power (FRP in MW), and `±60°` upwind intersection. Click any hotspot marker to copy an attribution brief.
 
 ---
 
-## Core Architecture & Physical Models
+## Core Models & Citizen Tools
 
 ### 1. Dual AQI Grading (`backend/app/core/aqi.py`)
-Every reading is graded simultaneously under two regulatory standards:
-- **US EPA AQI (2024 PM2.5 Revision):** Uses the updated `9.0 µg/m³` Good upper breakpoint (`0–50`) through Hazardous (`500` cap above `325.4 µg/m³`).
-- **India NAQI (CPCB) & GRAP Stage:** Applies CPCB breakpoints across PM2.5, PM10, NO₂, O₃, SO₂, and CO, flags 3-pollutant official compliance (`india_official_compliant`), and estimates Delhi **GRAP Stage I–IV**.
+Brisa grades every reading under two standards:
+- **US EPA AQI (2024 PM2.5):** Uses the `9.0 µg/m³` Good upper limit (`0–50`) through Hazardous (`500` cap above `325.4 µg/m³`).
+- **India NAQI (CPCB) & GRAP Stage:** Applies CPCB breakpoints for PM2.5, PM10, NO₂, O₃, SO₂, and CO. Reports 3-pollutant compliance (`india_official_compliant`) and estimates Delhi **GRAP Stage I–IV**.
 
-### 2. Mie-Scattering Optics, Lung Dosimetry & Indoor Decay (`frontend/src/lib/exposurePhysics.ts`)
-- **Mie Optical Visibility:** Computes atmospheric extinction (`b_ext` from Rayleigh + fine PM2.5 + coarse PM mass), Koschmieder meteorological visual range (`3.912 / b_ext` km), and Beer-Lambert horizon contrast transmittance `exp(-b_ext · d)` on an interactive 60 fps canvas comparing Live/Sample air against a `5 µg/m³` clear-air baseline.
-- **Inhaled Alveolar Lung-Dose Calculator:** Integrates minute ventilation across activity levels (`Rest`, `Walk`, `Run/Cycle`), mask filtration efficiency (`None`, `Surgical`, `N95`), and exposure duration (`15 min – 4 h`) against the `300 µg/day` WHO 24h reference budget (`15 µg/m³ × 20 m³/day`).
-- **4-Hour Single-Zone Indoor Mass-Balance Simulator:** Models indoor PM2.5 decay `dC_in/dt` over 240 minutes using building infiltration factor, window state (`Closed` / `Open`), and air purifier CADR (`Off` / `Eco` / `Turbo`), plotting time-to-`15 µg/m³` WHO threshold with mouse, touch, and keyboard timeline scrubbing.
+### 2. Cleanest Walk Window, 48h Trend & 6-Pollutant Snapshot (`backend/app/services/open_meteo.py`)
+- **Cleanest Walk Window:** Scans the next 24 hours of Open-Meteo hourly PM2.5 data and returns the lowest rolling 2-hour window.
+- **48h PM2.5 Trend:** Exposes 48 hourly points (`-24h` observed to `+24h` forecast) as an inline SVG sparkline.
+- **6-Pollutant Snapshot:** Displays current `PM2.5`, `PM10`, `O₃`, `NO₂`, `SO₂` (`µg/m³`), and `CO` (`mg/m³`) from the existing Open-Meteo air-quality query.
+
+### 3. Haze Visibility, Lung Dose & Indoor Decay (`frontend/src/lib/exposurePhysics.ts`)
+- **Mie Optical Visibility:** Computes atmospheric extinction (`b_ext`), Koschmieder visual range (`3.912 / b_ext` km), and horizon contrast `exp(-b_ext · d)` on a canvas against a `5 µg/m³` baseline.
+- **Inhaled Lung Dose:** Combines minute ventilation (`Rest`, `Walk`, `Run/Cycle`), mask filtration (`None`, `Surgical`, `N95`), and duration (`15 min – 4 h`) against the `300 µg/day` WHO 24h reference (`15 µg/m³ × 20 m³/day`).
+- **Indoor Mass Balance:** Models 4-hour indoor PM2.5 decay (`dC_in/dt`) across window states (`Closed`, `Open`) and purifier CADR (`Off`, `Eco`, `Turbo`).
+
+### 4. Zero-Login Pinned Places (`frontend/src/components/BrisaMap.tsx`)
+- Save up to 4 custom locations in browser `localStorage`.
+- Click a pinned place to jump the map and refresh telemetry.
 
 ---
 
-## ClaimGuard Multilingual AI & Eval Benchmarks
+## Verified Multilingual Advisory Engine
 
-ClaimGuard (`backend/app/core/claimguard.py`) generates localized health advisories in **English (`en`)**, **Hindi (`hi`)**, **Hinglish (`hinglish`)**, and **Kannada (`kn`)** grounded strictly in a typed `FactGraph` extracted from live telemetry.
+The advisory engine (`backend/app/core/claimguard.py`) builds health guidance in **English (`en`)**, **Hindi (`hi`)**, **Hinglish (`hinglish`)**, and **Kannada (`kn`)** from a typed `FactGraph`.
 
-- **Provider Resilience:** Supports optional **Gemini** (`gemini-2.5-flash`) with automatic **NVIDIA NIM** (`nvidia/nemotron-3.5-lightning-30b-a3b`) failover under an outer `asyncio.wait_for` timeout, and falls back to an offline, zero-key deterministic fact-graph generator when keys are absent or verification fails.
-- **Multi-Layer Slot & Policy Verification:**
-  - Parses prose claims (including leading decimals like `.5 m/s`) and structured slots without float-coercing integer counts.
-  - Enforces **field- and unit-bound matching** (e.g., rejecting `142.3 mg/m³` or `2.8 metres per minute` while accepting `142.3 µg/m³` / `ug/m3`).
-  - Blocks unsupported pollutant figures (`PM10`, `NO2`, `SO2`, `CO2`, `O3`) before or after concentration values.
-  - Enforces severity-band consistency (rejecting `"excellent"` reassurance on `poor`/`severe` air quality) and deterministic regional-estimate provenance disclosure.
+- **Provider Failover:** Calls **Gemini** (`gemini-2.5-flash`), fails over to **NVIDIA NIM** (`nvidia/nemotron-3.5-lightning-30b-a3b`) under an outer timeout, and falls back to an offline deterministic generator when keys are absent or verification fails.
+- **Slot & Policy Checks:**
+  - Parses prose numbers (including `.5 m/s`) and structured slots without coercing integer counts to floats.
+  - Enforces unit binding (for example, rejects `mg/m³` on PM2.5 and accepts `µg/m³` or `ug/m³`).
+  - Rejects ungrounded pollutant figures (`PM10`, `NO2`, `SO2`, `CO2`, `O3`).
+  - Enforces severity-band consistency and regional-estimate disclosure.
 
 ### Verified Offline Benchmark (`backend/app/evals/latest_eval_summary.json`)
 
 | Metric | Verified Result |
 |---|---|
-| **Backend Test Suite (`pytest`)** | **59 / 59 passed** |
-| **ClaimGuard Eval Cases (`claimguard_eval`)** | **25 / 25 passed** (`en`, `hi`, `hinglish`, `kn`) |
+| **Backend Test Suite (`pytest`)** | **63 / 63 passed** |
+| **Multilingual Eval Cases (`app.evals.claimguard_eval`)** | **25 / 25 passed** (`en`, `hi`, `hinglish`, `kn`) |
 | **Slot-Verifier Pass Rate (Grounded)** | **100.0% (`10 / 10`)** |
 | **Adversarial Catch Rate (Traps)** | **100.0% (`15 / 15`)** |
-| **Verifier Latency (`p50` / `mean` / `max`)** | **`0.157 ms` / `0.194 ms` / `0.428 ms`** |
+| **Verifier Latency (`p50` / `mean` / `max`)** | **`0.174 ms` / `0.232 ms` / `0.578 ms`** |
 
-Categories evaluated: `grounded` (`8/8`), `swapped_number` (`5/5`), `hallucinated_pollutant` (`4/4`), `regional_contradiction` (`4/4`), and `unavailable_source` (`4/4`).
+Categories tested: `grounded` (`8/8`), `swapped_number` (`5/5`), `hallucinated_pollutant` (`4/4`), `regional_contradiction` (`4/4`), and `unavailable_source` (`4/4`).
 
 ---
 
-## Crisis Replay Presets & API Eval Lab
+## Atmospheric Stress-Test Lab & API Portal
 
-The built-in **API & Eval Lab** drawer lets reviewers switch between **Auto**, **Live API**, and **Sample Replay** modes, inspect raw `/api/v1/air/current` and `/api/v1/hotspots` JSON, monitor SQLite `cache_hit` status and round-trip latency, and launch four math-accurate Crisis Replay presets using the exact same IDW fusion and AQI equations:
-
-1. **Post-Diwali Delhi GRAP-4** — `PM2.5 > 350 µg/m³`, EPA 500 cap, GRAP Stage IV, spike & stale exclusions.
-2. **Bengaluru Traffic Inversion** — `PM2.5 ~115 µg/m³`, calm `0.9 m/s` inversion, industrial spike quarantine.
-3. **Punjab Stubble Plume** — Strong `7.4 m/s` NW wind with upwind FIRMS thermal smoke plumes.
-4. **Clean Monsoon** — Post-rain washout (`PM2.5 < 12 µg/m³`, Kochi coastal baseline).
+- **API Portal:** Open `http://127.0.0.1:8000/docs` to view the dark-mode **Scalar** API reference.
+- **API & Eval Lab Drawer:** Switch between **Auto**, **Live API**, and **Sample Replay** modes, inspect raw `/api/v1/air/current` and `/api/v1/hotspots` JSON, and check SQLite `cache_hit` status and latency.
+- **Atmospheric Stress-Test Lab Presets:**
+  1. **Extreme Peak** — Delhi NCR (`PM2.5 > 350 µg/m³`, EPA 500 cap, GRAP Stage IV, spike and stale exclusions).
+  2. **Thermal Inversion** — Bengaluru (`PM2.5 ~115 µg/m³`, `0.9 m/s` inversion, industrial spike rejection).
+  3. **Biomass Plume** — Punjab (`7.4 m/s` NW wind with upwind FIRMS thermal plumes).
+  4. **Monsoon Washout** — Kochi (`PM2.5 < 12 µg/m³` coastal baseline).
+- **Secret Scanning:** `.github/workflows/secret-scan.yml` runs TruffleHog on `push` and `pull_request` events.
 
 ---
 
@@ -77,7 +88,7 @@ The built-in **API & Eval Lab** drawer lets reviewers switch between **Auto**, *
 - Node.js `20+` and `npm`
 
 ### 1. Optional Environment Keys
-Create a `.env` file in the repository root if you want live OpenAQ, NASA FIRMS, or LLM provider calls. **All features work offline/zero-key** via Open-Meteo, deterministic ClaimGuard fallback, and Sample Replay if keys are omitted:
+Create `.env` in the repository root for live OpenAQ, NASA FIRMS, or LLM requests. All core workflows run offline when keys are empty:
 
 ```env
 OPENAQ_API_KEY=
@@ -95,7 +106,7 @@ uv sync
 uv run uvicorn app.main:app --reload --port 8000
 ```
 
-Run linter, full unit/API test suite, and ClaimGuard evaluation suite:
+Run the linter, test suite, and multilingual verification suite:
 
 ```powershell
 cd backend
@@ -105,7 +116,7 @@ uv run python -m app.evals.claimguard_eval
 ```
 
 ### 3. Frontend (`React 19` + `Vite` + `MapLibre GL JS`)
-Vite proxies `/api/*` requests to `http://127.0.0.1:8000` automatically:
+Vite proxies `/api/*` requests to `http://127.0.0.1:8000`:
 
 ```powershell
 cd frontend

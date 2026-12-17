@@ -69,6 +69,28 @@ export interface ThermalHotspotsSummary {
   max_frp_mw: number | null
 }
 
+export interface PollutantSnapshot {
+  pm25_ug_m3: number | null
+  pm10_ug_m3: number | null
+  o3_ug_m3: number | null
+  no2_ug_m3: number | null
+  so2_ug_m3: number | null
+  co_mg_m3: number | null
+}
+
+export interface Pm25TrendPoint {
+  time: string
+  pm25_ug_m3: number
+  is_forecast: boolean
+}
+
+export interface CleanestWindow {
+  start_time: string
+  end_time: string
+  avg_pm25_ug_m3: number
+  hours_ahead: number
+}
+
 export interface CurrentAirResponse {
   coordinates: Coordinates
   source_type: SourceType
@@ -76,6 +98,9 @@ export interface CurrentAirResponse {
   pm25_ug_m3: number | null
   pm25_uncertainty_ug_m3: number | null
   pm10_ug_m3?: number | null
+  pollutants?: PollutantSnapshot
+  pm25_trend_48h?: Pm25TrendPoint[]
+  cleanest_window_24h?: CleanestWindow | null
   wind: WindInfo
   aqi: AqiInfo
   provenance: ProvenanceInfo

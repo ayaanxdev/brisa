@@ -12,6 +12,7 @@ dependencies = [
     "httpx>=0.29.0",
     "numpy>=2.5.5",
     "pydantic-settings>=2.16.4",
+    "scalar-fastapi>=1.14.1",
     "sqlmodel>=0.0.50",
     "uvicorn[standard]>=0.57.0",
 ]

@@ -8,6 +8,12 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
+APP_NAME = "Brisa"
+APP_TAGLINE = "Spatial Air Quality & Plume Provenance"
+APP_DOMAIN = "brisa.example"
+APP_SERVICE_SLUG = "brisa-backend"
+ADVISORY_ENGINE_NAME = "Verified Multilingual Advisory Engine"
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
