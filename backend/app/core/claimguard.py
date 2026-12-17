@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import math
 import re
@@ -31,7 +32,9 @@ _NON_CLAIM_TOKEN_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?i)(?:(?<=[^\w])|^)(?:no2|so2|co2|o3)\b"), "GAS_TOKEN"),
 )
 
-_NUMBER_TOKEN_RE = re.compile(r"(?<![A-Za-z_])(?:(?<!\d)-)?\d+(?:,\d{3})*(?:\.\d+)?")
+_NUMBER_TOKEN_RE = re.compile(
+    r"(?<![A-Za-z_\d])(?:(?<!\d)-)?(?:\d+(?:,\d{3})*(?:\.\d+)?|\.\d+)"
+)
 _CODE_FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE)
 _THINK_BLOCK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 
@@ -63,9 +66,9 @@ _SLOT_KEY_ALIASES: dict[str, SlotField] = {
 }
 
 _SUFFIX_FIELD_PATTERNS: tuple[tuple[re.Pattern[str], SlotField], ...] = (
-    (re.compile(r"^\s*(?:µg/m³|ug/m³|ug/m3|µg/m3)\b", re.IGNORECASE), "pm25"),
-    (re.compile(r"^\s*m/s\b", re.IGNORECASE), "wind_speed"),
-    (re.compile(r"^\s*(?:°(?!\s*c\b)|deg(?:rees?)?\b)", re.IGNORECASE), "wind_deg"),
+    (re.compile(r"^\s*(?:[µμu]g/m[³3])(?![A-Za-z0-9_])", re.IGNORECASE), "pm25"),
+    (re.compile(r"^\s*m/s(?![A-Za-z0-9_])", re.IGNORECASE), "wind_speed"),
+    (re.compile(r"^\s*(?:°(?!\s*[cf]\b)|deg(?:rees?)?(?![A-Za-z0-9_]))", re.IGNORECASE), "wind_deg"),
     (
         re.compile(
             r"^\s*(?:active\s+ground\s+stations?|ground\s+stations?|stations?|"
@@ -83,6 +86,49 @@ _SUFFIX_FIELD_PATTERNS: tuple[tuple[re.Pattern[str], SlotField], ...] = (
         ),
         "hotspots",
     ),
+)
+
+_ATTACHED_UNIT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"^\s*(?:[µμu]g/m[³3])(?![A-Za-z0-9_])", re.IGNORECASE), "ug/m3"),
+    (re.compile(r"^\s*(?:mg/m[³3])(?![A-Za-z0-9_])", re.IGNORECASE), "mg/m3"),
+    (re.compile(r"^\s*(?:ng/m[³3])(?![A-Za-z0-9_])", re.IGNORECASE), "ng/m3"),
+    (re.compile(r"^\s*(?:ppm|ppb)(?![A-Za-z0-9_])", re.IGNORECASE), "ppm_ppb"),
+    (re.compile(r"^\s*(?:m/s|mps)(?![A-Za-z0-9_])", re.IGNORECASE), "m/s"),
+    (re.compile(r"^\s*(?:km/h|km/hr|kph|kmph)(?![A-Za-z0-9_])", re.IGNORECASE), "km/h"),
+    (re.compile(r"^\s*(?:mph|mi/h)(?![A-Za-z0-9_])", re.IGNORECASE), "mph"),
+    (re.compile(r"^\s*(?:knots?|kt)(?![A-Za-z0-9_])", re.IGNORECASE), "knots"),
+    (
+        re.compile(
+            r"^\s*(?:°\s*[cf]|deg(?:rees?)?\s*[cf]|celsius|fahrenheit)(?![A-Za-z0-9_])",
+            re.IGNORECASE,
+        ),
+        "temp_deg",
+    ),
+    (re.compile(r"^\s*(?:°(?!\s*[cf]\b)|deg(?:rees?)?(?![A-Za-z0-9_]))", re.IGNORECASE), "deg"),
+    (re.compile(r"^\s*(?:%|percent(?![A-Za-z0-9_]))", re.IGNORECASE), "%"),
+    (re.compile(r"^\s*(?:km|miles?)(?![A-Za-z0-9_])", re.IGNORECASE), "distance"),
+    (
+        re.compile(
+            r"^\s*(?:hours?|hrs?|hr|minutes?|mins?|min|seconds?|secs?)(?![A-Za-z0-9_])",
+            re.IGNORECASE,
+        ),
+        "time",
+    ),
+)
+
+_EXPECTED_UNITS_BY_FIELD: dict[SlotField, frozenset[str]] = {
+    "pm25": frozenset({"ug/m3"}),
+    "wind_speed": frozenset({"m/s"}),
+    "wind_deg": frozenset({"deg"}),
+    "india_naqi": frozenset(),
+    "us_epa_aqi": frozenset(),
+    "hotspots": frozenset(),
+    "stations": frozenset(),
+}
+
+_DIMENSIONED_FIELDS: frozenset[SlotField] = frozenset({"pm25", "wind_speed", "wind_deg"})
+_INT_FIELDS: frozenset[SlotField] = frozenset(
+    {"india_naqi", "us_epa_aqi", "hotspots", "stations"}
 )
 
 _PREFIX_FIELD_PATTERNS: tuple[tuple[re.Pattern[str], SlotField], ...] = (
@@ -211,6 +257,34 @@ class AdvisoryResult:
     fallback_reason: FallbackReason | None
 
 
+_SEVERITY_POSITIVE_CONTRADICTION_RE = re.compile(
+    r"\b(?:"
+    r"excellent|pristine|spotless|ideal\s+for\s+outdoor|"
+    r"safe\s+for\s+(?:everyone|all|most|outdoor)|"
+    r"outdoor\s+(?:exercise|activity|workouts?)\s+(?:is|are)\s+safe|"
+    r"no\s+health\s+risk|"
+    r"air\s+quality\s+is\s+(?:good|satisfactory|healthy|excellent|clean)|"
+    r"good\s+air\s+quality|"
+    r"behtareen|shandaar|bilkul\s+saaf|"
+    r"air\s+quality\s+(?:theek|achhi|badhiya|good)\s+hai|"
+    r"bahar\s+(?:walk|exercise|khelna)\s+safe\s+hai"
+    r")\b"
+    r"|उत्कृष्ट|बेहतरीन|पूरी\s+तरह\s+साफ|बाहर\s+व्यायाम\s+सुरक्षित\s+है|"
+    r"हवा\s+की\s+गुणवत्ता\s+(?:अच्छी|संतोषजनक|उत्तम)\s+है|"
+    r"ಅತ್ಯುತ್ತಮ|ಹೊರಗಿನ\s+ವ್ಯಾಯಾಮ\s+ಸುರಕ್ಷಿತ|ಗಾಳಿಯ\s+ಗುಣಮಟ್ಟ\s+ಉತ್ತಮವಾಗಿದೆ",
+    re.IGNORECASE,
+)
+
+_SEVERITY_ALARM_CONTRADICTION_RE = re.compile(
+    r"\b(?:"
+    r"severe\s+pollution|hazardous\s+air|stay\s+indoors|"
+    r"avoid\s+(?:all\s+|unnecessary\s+)?outdoor\s+exposure"
+    r")\b"
+    r"|गंभीर\s+प्रदूषण|ಹೆಚ್ಚಿನ\s+ಮಾಲಿನ್ಯ\s+ಎಚ್ಚರಿಕೆ",
+    re.IGNORECASE,
+)
+
+
 def _severity_band(fg: FactGraph) -> Literal["good", "moderate", "poor", "severe", "unknown"]:
     naqi = fg.india_naqi
     if naqi is not None:
@@ -219,6 +293,15 @@ def _severity_band(fg: FactGraph) -> Literal["good", "moderate", "poor", "severe
         if naqi <= 200:
             return "moderate"
         if naqi <= 300:
+            return "poor"
+        return "severe"
+    epa = fg.us_epa_aqi
+    if epa is not None:
+        if epa <= 50:
+            return "good"
+        if epa <= 150:
+            return "moderate"
+        if epa <= 200:
             return "poor"
         return "severe"
     if fg.pm25_ug_m3 is not None and math.isfinite(fg.pm25_ug_m3):
@@ -353,30 +436,38 @@ def build_deterministic_advisory(
     metrics = _build_metrics_phrase(fg, language)
     provenance = _provenance_sentence(fg, language)
 
+    index_badge = (
+        f"NAQI {_fmt_num(fg.india_naqi)}"
+        if fg.india_naqi is not None
+        else f"EPA AQI {_fmt_num(fg.us_epa_aqi)}"
+        if fg.us_epa_aqi is not None
+        else "NAQI --"
+    )
+
     headlines: dict[str, dict[LanguageCode, str]] = {
         "good": {
-            "en": f"Air quality is {fg.india_category or 'Good'} (NAQI {_fmt_num(fg.india_naqi)})",
-            "hi": f"हवा की गुणवत्ता संतोषजनक है (NAQI {_fmt_num(fg.india_naqi)})",
-            "hinglish": f"Air quality abhi theek hai (NAQI {_fmt_num(fg.india_naqi)})",
-            "kn": f"ಗಾಳಿಯ ಗುಣಮಟ್ಟ ಉತ್ತಮವಾಗಿದೆ (NAQI {_fmt_num(fg.india_naqi)})",
+            "en": f"Air quality is {fg.india_category or 'Good'} ({index_badge})",
+            "hi": f"हवा की गुणवत्ता संतोषजनक है ({index_badge})",
+            "hinglish": f"Air quality abhi theek hai ({index_badge})",
+            "kn": f"ಗಾಳಿಯ ಗುಣಮಟ್ಟ ಉತ್ತಮವಾಗಿದೆ ({index_badge})",
         },
         "moderate": {
-            "en": f"Moderate air quality — sensitive groups take care (NAQI {_fmt_num(fg.india_naqi)})",
-            "hi": f"मध्यम वायु गुणवत्ता — संवेदनशील लोग सावधानी बरतें (NAQI {_fmt_num(fg.india_naqi)})",
-            "hinglish": f"Air quality moderate hai — sensitive log dhyaan rakhein (NAQI {_fmt_num(fg.india_naqi)})",
-            "kn": f"ಮಧ್ಯಮ ಗಾಳಿಯ ಗುಣಮಟ್ಟ — ಸೂಕ್ಷ್ಮ ಆರೋಗ್ಯದವರು ಎಚ್ಚರವಹಿಸಿ (NAQI {_fmt_num(fg.india_naqi)})",
+            "en": f"Moderate air quality — sensitive groups take care ({index_badge})",
+            "hi": f"मध्यम वायु गुणवत्ता — संवेदनशील लोग सावधानी बरतें ({index_badge})",
+            "hinglish": f"Air quality moderate hai — sensitive log dhyaan rakhein ({index_badge})",
+            "kn": f"ಮಧ್ಯಮ ಗಾಳಿಯ ಗುಣಮಟ್ಟ — ಸೂಕ್ಷ್ಮ ಆರೋಗ್ಯದವರು ಎಚ್ಚರವಹಿಸಿ ({index_badge})",
         },
         "poor": {
-            "en": f"Poor air quality — wear an N95 mask outdoors (NAQI {_fmt_num(fg.india_naqi)})",
-            "hi": f"खराब वायु गुणवत्ता — बाहर N95 मास्क पहनें (NAQI {_fmt_num(fg.india_naqi)})",
-            "hinglish": f"Air quality poor hai — bahar N95 mask zaroor pehnein (NAQI {_fmt_num(fg.india_naqi)})",
-            "kn": f"ಕಳಪೆ ಗಾಳಿಯ ಗುಣಮಟ್ಟ — ಹೊರಗೆ N95 ಮಾಸ್ಕ್ ಧರಿಸಿ (NAQI {_fmt_num(fg.india_naqi)})",
+            "en": f"Poor air quality — wear an N95 mask outdoors ({index_badge})",
+            "hi": f"खराब वायु गुणवत्ता — बाहर N95 मास्क पहनें ({index_badge})",
+            "hinglish": f"Air quality poor hai — bahar N95 mask zaroor pehnein ({index_badge})",
+            "kn": f"ಕಳಪೆ ಗಾಳಿಯ ಗುಣಮಟ್ಟ — ಹೊರಗೆ N95 ಮಾಸ್ಕ್ ಧರಿಸಿ ({index_badge})",
         },
         "severe": {
-            "en": f"High pollution alert — limit outdoor exposure (NAQI {_fmt_num(fg.india_naqi)})",
-            "hi": f"प्रदूषण चेतावनी — बाहर जाने से बचें और N95 मास्क पहनें (NAQI {_fmt_num(fg.india_naqi)})",
-            "hinglish": f"High pollution alert — bahar kam niklein aur N95 mask pehnein (NAQI {_fmt_num(fg.india_naqi)})",
-            "kn": f"ಹೆಚ್ಚಿನ ಮಾಲಿನ್ಯ ಎಚ್ಚರಿಕೆ — ಹೊರಗಿನ ಓಡಾಟ ಕಡಿಮೆ ಮಾಡಿ (NAQI {_fmt_num(fg.india_naqi)})",
+            "en": f"High pollution alert — limit outdoor exposure ({index_badge})",
+            "hi": f"प्रदूषण चेतावनी — बाहर जाने से बचें और N95 मास्क पहनें ({index_badge})",
+            "hinglish": f"High pollution alert — bahar kam niklein aur N95 mask pehnein ({index_badge})",
+            "kn": f"ಹೆಚ್ಚಿನ ಮಾಲಿನ್ಯ ಎಚ್ಚರಿಕೆ — ಹೊರಗಿನ ಓಡಾಟ ಕಡಿಮೆ ಮಾಡಿ ({index_badge})",
         },
         "unknown": {
             "en": "Air quality telemetry currently limited",
@@ -548,35 +639,72 @@ def extract_numeric_claims(text: str) -> list[float]:
     return values
 
 
+_DISALLOWED_POLLUTANT_RE = re.compile(r"\b(?:PM_TEN_LABEL|GAS_TOKEN)\b")
+_PM_TWOFIVE_TOKEN_RE = re.compile(r"\bPM_TWOFIVE_LABEL\b")
+
+
+def _extract_attached_unit(suffix: str) -> str | None:
+    for pattern, unit in _ATTACHED_UNIT_PATTERNS:
+        if pattern.search(suffix):
+            return unit
+    return None
+
+
 def _infer_claim_field(prefix: str, suffix: str) -> SlotField | None:
+    disallowed_matches = list(_DISALLOWED_POLLUTANT_RE.finditer(prefix))
+    if disallowed_matches:
+        last_disallowed = disallowed_matches[-1].end()
+        pm25_matches = list(_PM_TWOFIVE_TOKEN_RE.finditer(prefix))
+        last_pm25 = pm25_matches[-1].end() if pm25_matches else -1
+        if last_disallowed > last_pm25:
+            return None
+
+    selected_field: SlotField | None = None
     # Prefer an explicit unit/noun suffix immediately following the number.
     for pattern, field in _SUFFIX_FIELD_PATTERNS:
         if pattern.search(suffix):
-            return field
+            selected_field = field
+            break
 
-    best_field: SlotField | None = None
-    best_pos = -1
-    for pattern, field in _PREFIX_FIELD_PATTERNS:
-        for match in pattern.finditer(prefix):
-            if match.end() > best_pos:
-                best_pos = match.end()
-                best_field = field
-    return best_field
+    if selected_field is None:
+        best_pos = -1
+        for pattern, field in _PREFIX_FIELD_PATTERNS:
+            for match in pattern.finditer(prefix):
+                if match.end() > best_pos:
+                    best_pos = match.end()
+                    selected_field = field
+
+    if selected_field is None:
+        return None
+
+    if selected_field == "pm25" and _DISALLOWED_POLLUTANT_RE.search(suffix):
+        return None
+
+    attached_unit = _extract_attached_unit(suffix)
+    if selected_field in _DIMENSIONED_FIELDS:
+        if attached_unit is None or attached_unit not in _EXPECTED_UNITS_BY_FIELD[selected_field]:
+            return None
+    elif attached_unit is not None:
+        return None
+
+    return selected_field
 
 
-def extract_tagged_numeric_claims(text: str) -> list[tuple[SlotField | None, float]]:
+def extract_tagged_numeric_claims(text: str) -> list[tuple[SlotField | None, int | float]]:
     cleaned = _strip_non_claim_tokens(text)
     matches = list(_NUMBER_TOKEN_RE.finditer(cleaned))
-    claims: list[tuple[SlotField | None, float]] = []
+    claims: list[tuple[SlotField | None, int | float]] = []
     prev_end = 0
     for idx, match in enumerate(matches):
         normalized = match.group(0).replace(",", "")
         try:
-            num = float(normalized)
-        except ValueError:
+            num: int | float = (
+                float(normalized) if "." in normalized else int(normalized)
+            )
+        except (ValueError, OverflowError):
             prev_end = match.end()
             continue
-        if not math.isfinite(num):
+        if isinstance(num, float) and not math.isfinite(num):
             prev_end = match.end()
             continue
 
@@ -613,6 +741,9 @@ def extract_tagged_numeric_claims(text: str) -> list[tuple[SlotField | None, flo
 
 
 def _is_field_value_grounded(field: SlotField, value: float, fg: FactGraph) -> bool:
+    if isinstance(value, bool):
+        return False
+
     int_map: dict[SlotField, int | None] = {
         "india_naqi": fg.india_naqi,
         "us_epa_aqi": fg.us_epa_aqi,
@@ -621,7 +752,11 @@ def _is_field_value_grounded(field: SlotField, value: float, fg: FactGraph) -> b
     }
     if field in int_map:
         expected = int_map[field]
-        return expected is not None and abs(value - float(expected)) <= 1e-6
+        if expected is None:
+            return False
+        if isinstance(value, int):
+            return value == expected
+        return math.isfinite(value) and value.is_integer() and int(value) == expected
 
     float_map: dict[SlotField, float | None] = {
         "pm25": fg.pm25_ug_m3,
@@ -632,16 +767,44 @@ def _is_field_value_grounded(field: SlotField, value: float, fg: FactGraph) -> b
     if expected_f is None or not math.isfinite(expected_f):
         return False
 
+    try:
+        value_f = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    if not math.isfinite(value_f):
+        return False
+
     candidates = (
         expected_f,
         round(expected_f, 1),
         float(round(expected_f)),
         float(math.floor(expected_f + 0.5)),
     )
-    return (
-        any(abs(value - cand) <= 0.055 for cand in candidates)
-        or abs(value - expected_f) <= 0.11
-    )
+    return any(abs(value_f - cand) <= 0.055 for cand in candidates)
+
+
+def _parse_slot_numeric(raw_val: Any, canonical: SlotField) -> int | float | None:
+    if raw_val is None or isinstance(raw_val, bool):
+        return None
+    if canonical in _INT_FIELDS:
+        if isinstance(raw_val, int):
+            return raw_val
+        if isinstance(raw_val, float):
+            if math.isfinite(raw_val) and raw_val.is_integer():
+                return int(raw_val)
+            return None
+        if isinstance(raw_val, str):
+            stripped = raw_val.strip()
+            try:
+                return int(stripped)
+            except (ValueError, OverflowError):
+                return None
+        return None
+    try:
+        num_val = float(raw_val)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return num_val if math.isfinite(num_val) else None
 
 
 def verify_advisory_slots(
@@ -656,24 +819,25 @@ def verify_advisory_slots(
             canonical = _SLOT_KEY_ALIASES.get(key)
             if canonical is None:
                 return (False, [])
-            if raw_val is None or isinstance(raw_val, bool):
+            parsed = _parse_slot_numeric(raw_val, canonical)
+            if parsed is None:
                 return (False, [])
-            try:
-                num_val = float(raw_val)
-            except (TypeError, ValueError):
-                return (False, [])
-            if not math.isfinite(num_val) or not _is_field_value_grounded(
-                canonical, num_val, fg
-            ):
-                return (False, [num_val] if math.isfinite(num_val) else [])
+            if not _is_field_value_grounded(canonical, parsed, fg):
+                try:
+                    failed_num = float(parsed)
+                except OverflowError:
+                    return (False, [])
+                return (False, [failed_num] if math.isfinite(failed_num) else [])
 
     combined = "\n".join([headline, advisory, *actions])
     claims = extract_tagged_numeric_claims(combined)
-    unverified = [
-        num
-        for field, num in claims
-        if field is None or not _is_field_value_grounded(field, num, fg)
-    ]
+    unverified: list[float] = []
+    for field, num in claims:
+        if field is None or not _is_field_value_grounded(field, num, fg):
+            try:
+                unverified.append(float(num))
+            except OverflowError:
+                unverified.append(math.inf)
     return (len(unverified) == 0, unverified)
 
 
@@ -689,6 +853,21 @@ def verify_regional_attribution(
     if any(pattern.search(combined) for pattern in _REGIONAL_CONTRADICTION_PATTERNS):
         return False
     return any(pattern.search(combined) for pattern in _REGIONAL_REQUIRED_PATTERNS)
+
+
+def verify_severity_consistency(
+    headline: str,
+    advisory: str,
+    actions: list[str],
+    fg: FactGraph,
+) -> bool:
+    band = _severity_band(fg)
+    combined = "\n".join([headline, advisory, *actions])
+    if band in ("moderate", "poor", "severe") and _SEVERITY_POSITIVE_CONTRADICTION_RE.search(
+        combined
+    ):
+        return False
+    return not (band == "good" and _SEVERITY_ALARM_CONTRADICTION_RE.search(combined))
 
 
 def _build_llm_prompt(fg: FactGraph, language: LanguageCode) -> tuple[str, str]:
@@ -737,17 +916,21 @@ def _parse_llm_json(
         or not isinstance(advisory, str)
         or not advisory.strip()
         or not isinstance(actions, list)
-        or not actions
-        or not all(isinstance(item, str) and item.strip() for item in actions)
+        or len(actions) < 3
+        or not all(isinstance(item, str) and item.strip() for item in actions[:3])
     ):
         raise ValueError("LLM JSON missing required string/list fields")
     if slots is not None and not isinstance(slots, dict):
         raise TypeError("LLM slots field must be a JSON object")
 
+    cleaned_actions = [item.strip() for item in actions[:4] if isinstance(item, str) and item.strip()]
+    if len(cleaned_actions) < 3:
+        raise ValueError("LLM JSON must include at least 3 non-empty actions")
+
     return (
         headline.strip(),
         advisory.strip(),
-        [item.strip() for item in actions[:4]],
+        cleaned_actions,
         slots,
     )
 
@@ -833,52 +1016,65 @@ async def generate_advisory(
         )
 
     system_prompt, user_prompt = _build_llm_prompt(fg, language)
-    timeout_seconds = max(0.5, float(settings.claimguard_timeout_seconds))
-
-    llm_output: tuple[str, str, list[str], dict[str, Any] | None] | None = None
-    if gemini_key:
-        try:
-            llm_output = await _call_gemini(
-                gemini_key, system_prompt, user_prompt, timeout_seconds
-            )
-        except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError):
-            llm_output = None
-    elif nvidia_key:
-        try:
-            llm_output = await _call_nvidia(
-                nvidia_key, system_prompt, user_prompt, timeout_seconds
-            )
-        except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError):
-            llm_output = None
-
-    if llm_output is None:
-        return build_deterministic_advisory(
-            fg,
-            language,
-            fallback_reason="provider_error",
-        )
-
-    headline, advisory, actions, structured_slots = llm_output
-    is_valid, _ = verify_advisory_slots(
-        headline,
-        advisory,
-        actions,
-        fg,
-        structured_slots=structured_slots,
+    configured_timeout = float(settings.claimguard_timeout_seconds)
+    timeout_seconds = (
+        configured_timeout if math.isfinite(configured_timeout) and configured_timeout > 0 else 8.0
     )
-    if not is_valid or not verify_regional_attribution(headline, advisory, actions, fg):
-        return build_deterministic_advisory(
+
+    providers = [
+        (caller, key)
+        for caller, key in ((_call_gemini, gemini_key), (_call_nvidia, nvidia_key))
+        if key
+    ]
+
+    fallback_reason: FallbackReason = "provider_error"
+    for caller, key in providers:
+        try:
+            llm_output = await asyncio.wait_for(
+                caller(key, system_prompt, user_prompt, timeout_seconds),
+                timeout=timeout_seconds,
+            )
+        except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError, TimeoutError):
+            continue
+
+        headline, advisory, actions, structured_slots = llm_output
+        if len(actions) < 3 or not all(a.strip() for a in actions[:3]):
+            fallback_reason = "slot_verification_failed"
+            continue
+
+        is_valid, _ = verify_advisory_slots(
+            headline,
+            advisory,
+            actions,
             fg,
-            language,
-            fallback_reason="slot_verification_failed",
+            structured_slots=structured_slots,
+        )
+        if (
+            not is_valid
+            or not verify_regional_attribution(headline, advisory, actions, fg)
+            or not verify_severity_consistency(headline, advisory, actions, fg)
+        ):
+            fallback_reason = "slot_verification_failed"
+            continue
+
+        rendered_advisory = advisory
+        if fg.is_regional_estimate:
+            deterministic_provenance = _provenance_sentence(fg, language)
+            if deterministic_provenance not in rendered_advisory:
+                rendered_advisory = f"{rendered_advisory} {deterministic_provenance}".strip()
+
+        return AdvisoryResult(
+            language=language,
+            headline=headline,
+            advisory=rendered_advisory,
+            actions=actions,
+            verified_slots=fg.verified_slots_dict(),
+            generation_mode="llm_verified",
+            fallback_reason=None,
         )
 
-    return AdvisoryResult(
-        language=language,
-        headline=headline,
-        advisory=advisory,
-        actions=actions,
-        verified_slots=fg.verified_slots_dict(),
-        generation_mode="llm_verified",
-        fallback_reason=None,
+    return build_deterministic_advisory(
+        fg,
+        language,
+        fallback_reason=fallback_reason,
     )

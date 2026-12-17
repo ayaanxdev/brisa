@@ -6,6 +6,7 @@ import {
   Eye,
   Flame,
   MapPin,
+  Play,
   RefreshCw,
   Terminal,
   Wind,
@@ -14,12 +15,20 @@ import { AirTelemetryPanel } from './components/AirTelemetryPanel'
 import { BrisaMap } from './components/BrisaMap'
 import { EvalLabDrawer } from './components/EvalLabDrawer'
 import { ExposureSimulatorPanel } from './components/ExposureSimulatorPanel'
-import { CITY_PRESETS } from './data/samples'
-import { queryAirAdvisory, queryBrisaLocation } from './lib/api'
+import { VERIFIED_CLAINGUARD_EVAL_SUMMARY } from './data/claimguardEval'
+import { CITY_PRESETS, CRISIS_PRESETS } from './data/samples'
+import {
+  queryAirAdvisory,
+  queryBrisaLocation,
+  queryClaimGuardEvalSummary,
+} from './lib/api'
 import { computeMieVisibility } from './lib/exposurePhysics'
+import { haversineKm } from './lib/geo'
 import type {
   AdvisoryLanguage,
   AirAdvisoryResponse,
+  ClaimGuardEvalSummary,
+  CrisisPresetId,
   CurrentAirResponse,
   DataSourceMode,
   EndpointTelemetry,
@@ -61,6 +70,7 @@ export function App() {
     zoom: defaultCity.zoom,
   })
   const [mode, setMode] = useState<DataSourceMode>('auto')
+  const [activePresetId, setActivePresetId] = useState<CrisisPresetId | null>(null)
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [simulatorOpen, setSimulatorOpen] = useState(false)
   const [panelCollapsed, setPanelCollapsed] = useState(false)
@@ -76,6 +86,12 @@ export function App() {
   const [isSampleFallback, setIsSampleFallback] = useState(false)
   const [liveError, setLiveError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
+  const [evalSummary, setEvalSummary] = useState<ClaimGuardEvalSummary>(
+    VERIFIED_CLAINGUARD_EVAL_SUMMARY,
+  )
+  const [evalSummarySource, setEvalSummarySource] = useState<'live' | 'snapshot'>(
+    'snapshot',
+  )
   const [advisoryLanguage, setAdvisoryLanguage] = useState<AdvisoryLanguage>('en')
   const [advisoryState, setAdvisoryState] = useState<{
     key: string
@@ -89,7 +105,12 @@ export function App() {
   const abortRef = useRef<AbortController | null>(null)
 
   const runQuery = useCallback(
-    async (lat: number, lon: number, activeMode: DataSourceMode) => {
+    async (
+      lat: number,
+      lon: number,
+      activeMode: DataSourceMode,
+      presetId: CrisisPresetId | null,
+    ) => {
       abortRef.current?.abort()
       const controller = new AbortController()
       abortRef.current = controller
@@ -100,6 +121,7 @@ export function App() {
           lon,
           activeMode,
           controller.signal,
+          presetId,
         )
         if (controller.signal.aborted) return
         setHealth(res.health)
@@ -126,23 +148,45 @@ export function App() {
   )
 
   useEffect(() => {
-    void runQuery(target.lat, target.lon, mode)
-  }, [target.lat, target.lon, mode, runQuery])
+    void runQuery(target.lat, target.lon, mode, activePresetId)
+  }, [target.lat, target.lon, mode, activePresetId, runQuery])
 
+  useEffect(() => {
+    if (mode === 'sample') {
+      setEvalSummary(VERIFIED_CLAINGUARD_EVAL_SUMMARY)
+      setEvalSummarySource('snapshot')
+      return
+    }
+    const controller = new AbortController()
+    void queryClaimGuardEvalSummary(controller.signal).then((summary) => {
+      if (controller.signal.aborted) return
+      if (summary) {
+        setEvalSummary(summary)
+        setEvalSummarySource('live')
+      } else {
+        setEvalSummary(VERIFIED_CLAINGUARD_EVAL_SUMMARY)
+        setEvalSummarySource('snapshot')
+      }
+    })
+    return () => controller.abort()
+  }, [mode, drawerOpen])
+
+  const airRef = useRef(air)
+  airRef.current = air
   const activeAdvisoryKey = getAdvisoryRequestKey(air, advisoryLanguage, mode)
 
   useEffect(() => {
-    if (!air || !activeAdvisoryKey) {
+    const currentAir = airRef.current
+    if (!currentAir || !activeAdvisoryKey) {
       setAdvisoryState(null)
       setAdvisoryErrorState(null)
       setAdvisoryLoading(false)
       return
     }
     const controller = new AbortController()
-    setAdvisoryState(null)
     setAdvisoryErrorState(null)
     setAdvisoryLoading(true)
-    void queryAirAdvisory(air, advisoryLanguage, mode, controller.signal)
+    void queryAirAdvisory(currentAir, advisoryLanguage, mode, controller.signal)
       .then((res) => {
         if (!controller.signal.aborted) {
           setAdvisoryState({ key: activeAdvisoryKey, data: res })
@@ -164,7 +208,7 @@ export function App() {
         }
       })
     return () => controller.abort()
-  }, [air, advisoryLanguage, mode, activeAdvisoryKey])
+  }, [activeAdvisoryKey, advisoryLanguage, mode])
 
   const visibleAdvisory =
     advisoryState && activeAdvisoryKey && advisoryState.key === activeAdvisoryKey
@@ -180,13 +224,37 @@ export function App() {
   const handleSelectCity = (cityId: 'bengaluru' | 'delhi') => {
     const preset = CITY_PRESETS.find((c) => c.id === cityId)
     if (!preset) return
+    setActivePresetId(null)
+    setTarget({ lat: preset.lat, lon: preset.lon, zoom: preset.zoom })
+  }
+
+  const handleModeChange = (nextMode: DataSourceMode) => {
+    if (nextMode !== 'sample') {
+      setActivePresetId(null)
+    }
+    setMode(nextMode)
+  }
+
+  const handleSelectCrisisPreset = (presetId: CrisisPresetId) => {
+    const preset = CRISIS_PRESETS.find((p) => p.id === presetId)
+    if (!preset) return
+    setActivePresetId(preset.id)
+    setMode('sample')
     setTarget({ lat: preset.lat, lon: preset.lon, zoom: preset.zoom })
   }
 
   const handleMapClick = useCallback((lat: number, lon: number) => {
+    const rLat = Number(lat.toFixed(4))
+    const rLon = Number(lon.toFixed(4))
+    setActivePresetId((prev) => {
+      if (!prev) return null
+      const preset = CRISIS_PRESETS.find((p) => p.id === prev)
+      if (!preset) return null
+      return haversineKm(rLat, rLon, preset.lat, preset.lon) <= 55 ? prev : null
+    })
     setTarget({
-      lat: Number(lat.toFixed(4)),
-      lon: Number(lon.toFixed(4)),
+      lat: rLat,
+      lon: rLon,
     })
   }, [])
 
@@ -205,6 +273,13 @@ export function App() {
   const primaryLatency = telemetries[0]?.latencyMs
   const rightDrawerOpen = drawerOpen || simulatorOpen
   const liveVisibility = computeMieVisibility(air?.pm25_ug_m3, air?.pm10_ug_m3)
+  const activePreset =
+    mode === 'sample' && activePresetId
+      ? CRISIS_PRESETS.find((p) => p.id === activePresetId) ?? null
+      : null
+  const activeSampleLabel = activePreset
+    ? `Replay: ${activePreset.shortName}`
+    : null
 
   const toggleEvalDrawer = () => {
     setDrawerOpen((prev) => {
@@ -294,11 +369,57 @@ export function App() {
             </button>
           </div>
 
+          {/* Quick Crisis Replay Pill Strip */}
+          <div
+            className="glass-pill pointer-events-auto hidden flex-wrap items-center gap-1 rounded-full px-2.5 py-1 md:flex"
+            role="group"
+            aria-label="Crisis replay quick presets"
+          >
+            <span className="inline-flex items-center gap-1 pl-1 pr-1.5 text-[10px] font-semibold uppercase tracking-[0.11em] text-slate-300">
+              <Play className="h-3 w-3 text-sky-400" />
+              Replay
+            </span>
+            {CRISIS_PRESETS.map((preset) => {
+              const active = mode === 'sample' && activePresetId === preset.id
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => handleSelectCrisisPreset(preset.id)}
+                  title={`${preset.name} — ${preset.summary}`}
+                  className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                    active
+                      ? 'border border-sky-400/45 bg-sky-500/25 text-sky-100'
+                      : 'text-slate-200 hover:bg-white/[0.08] hover:text-white'
+                  }`}
+                >
+                  {preset.shortName}
+                </button>
+              )
+            })}
+            {mode === 'sample' && (
+              <>
+                <span className="mx-0.5 h-3.5 w-px bg-white/12" />
+                <button
+                  type="button"
+                  onClick={() => handleModeChange('auto')}
+                  title="Exit sample replay and restore live queries"
+                  className="rounded-full px-2.5 py-1 text-[11px] font-medium text-emerald-200 transition-colors hover:bg-emerald-500/18 hover:text-emerald-100"
+                >
+                  Live
+                </button>
+              </>
+            )}
+          </div>
+
           {/* Right Controls: Refresh & Collapsible Labs */}
           <div className="pointer-events-auto flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => void runQuery(target.lat, target.lon, mode)}
+              onClick={() =>
+                void runQuery(target.lat, target.lon, mode, activePresetId)
+              }
               className="glass-pill flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-slate-100 transition-colors hover:bg-white/10 hover:text-white"
               aria-label="Refresh air quality query"
               title="Refresh air quality query"
@@ -348,11 +469,13 @@ export function App() {
                     : 'bg-emerald-400/22 text-emerald-200'
                 }`}
               >
-                {isSampleFallback
-                  ? 'Sample'
-                  : primaryLatency != null
-                    ? `${primaryLatency}ms`
-                    : 'Live'}
+                {activePreset
+                  ? 'Replay'
+                  : isSampleFallback
+                    ? 'Sample'
+                    : primaryLatency != null
+                      ? `${primaryLatency}ms`
+                      : 'Live'}
               </span>
             </button>
           </div>
@@ -370,6 +493,7 @@ export function App() {
               hotspots={hotspots?.hotspots ?? []}
               loading={loading}
               isSampleFallback={isSampleFallback}
+              sampleLabel={activeSampleLabel}
               collapsed={panelCollapsed}
               onToggleCollapse={() => setPanelCollapsed((prev) => !prev)}
               advisory={visibleAdvisory}
@@ -390,6 +514,7 @@ export function App() {
               pm10={air?.pm10_ug_m3 ?? null}
               windSpeedMs={air?.wind.speed_ms ?? null}
               isSampleFallback={isSampleFallback}
+              sampleLabel={activeSampleLabel}
               locationLabel={
                 air
                   ? `${air.coordinates.lat.toFixed(4)}, ${air.coordinates.lon.toFixed(4)}`
@@ -401,7 +526,11 @@ export function App() {
               open={drawerOpen}
               onClose={() => setDrawerOpen(false)}
               mode={mode}
-              onModeChange={setMode}
+              onModeChange={handleModeChange}
+              activePresetId={activePresetId}
+              onSelectPreset={handleSelectCrisisPreset}
+              evalSummary={evalSummary}
+              evalSummarySource={evalSummarySource}
               isSampleFallback={isSampleFallback}
               mapStyleStatus={mapStyleStatus}
               telemetries={telemetries}

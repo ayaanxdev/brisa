@@ -1,6 +1,8 @@
 import type {
   AdvisoryLanguage,
   AirAdvisoryResponse,
+  ClaimGuardEvalSummary,
+  CrisisPresetId,
   CurrentAirResponse,
   DataSourceMode,
   EndpointTelemetry,
@@ -104,13 +106,14 @@ export async function queryBrisaLocation(
   lon: number,
   mode: DataSourceMode,
   signal?: AbortSignal,
+  presetId?: CrisisPresetId | null,
 ): Promise<BrisaFetchResult> {
   const rLat = Number(lat.toFixed(4))
   const rLon = Number(lon.toFixed(4))
   const nowIso = new Date().toISOString()
 
   if (mode === 'sample') {
-    const sample = buildSampleData(rLat, rLon)
+    const sample = buildSampleData(rLat, rLon, presetId)
     return {
       air: sample.air,
       hotspots: sample.hotspots,
@@ -241,7 +244,7 @@ export async function queryBrisaLocation(
   }
 
   // Auto mode fallback when backend is offline
-  const sample = buildSampleData(rLat, rLon)
+  const sample = buildSampleData(rLat, rLon, presetId)
   return {
     air: sample.air,
     hotspots: sample.hotspots,
@@ -510,6 +513,52 @@ export function buildLocalAdvisory(
   }
 }
 
+function isValidAirAdvisory(data: unknown): data is AirAdvisoryResponse {
+  if (typeof data !== 'object' || data === null) return false
+  const record = data as Record<string, unknown>
+  return (
+    typeof record.headline === 'string' &&
+    record.headline.trim().length > 0 &&
+    typeof record.advisory === 'string' &&
+    Array.isArray(record.actions) &&
+    record.actions.every((item) => typeof item === 'string')
+  )
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value)
+}
+
+function isValidClaimGuardEvalSummary(
+  data: unknown,
+): data is ClaimGuardEvalSummary {
+  if (typeof data !== 'object' || data === null) return false
+  const record = data as Record<string, unknown>
+  if (
+    !Array.isArray(record.languages) ||
+    !record.languages.every((lang) => typeof lang === 'string')
+  ) {
+    return false
+  }
+  if (
+    !isFiniteNumber(record.total_cases) ||
+    !isFiniteNumber(record.grounded_cases) ||
+    !isFiniteNumber(record.grounded_pass_count) ||
+    !isFiniteNumber(record.slot_verifier_pass_rate) ||
+    !isFiniteNumber(record.adversarial_cases) ||
+    !isFiniteNumber(record.adversarial_caught_count) ||
+    !isFiniteNumber(record.adversarial_catch_rate)
+  ) {
+    return false
+  }
+  const latency = record.latency_ms
+  if (typeof latency !== 'object' || latency === null) return false
+  const latencyRecord = latency as Record<string, unknown>
+  return (
+    isFiniteNumber(latencyRecord.p50) && isFiniteNumber(latencyRecord.mean)
+  )
+}
+
 export async function queryAirAdvisory(
   air: CurrentAirResponse,
   language: AdvisoryLanguage,
@@ -521,7 +570,7 @@ export async function queryAirAdvisory(
   }
 
   try {
-    const { data } = await fetchJsonWithTiming<AirAdvisoryResponse>(
+    const { data } = await fetchJsonWithTiming<unknown>(
       '/air/advisory',
       ADVISORY_TIMEOUT_MS,
       signal,
@@ -543,6 +592,9 @@ export async function queryAirAdvisory(
         }),
       },
     )
+    if (!isValidAirAdvisory(data)) {
+      return buildLocalAdvisory(air, language, 'invalid_response')
+    }
     return data
   } catch (err) {
     if (signal?.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
@@ -552,5 +604,20 @@ export async function queryAirAdvisory(
       throw err
     }
     return buildLocalAdvisory(air, language, 'backend_unreachable')
+  }
+}
+
+export async function queryClaimGuardEvalSummary(
+  signal?: AbortSignal,
+): Promise<ClaimGuardEvalSummary | null> {
+  try {
+    const { data } = await fetchJsonWithTiming<unknown>(
+      '/evals/claimguard',
+      HEALTH_TIMEOUT_MS,
+      signal,
+    )
+    return isValidClaimGuardEvalSummary(data) ? data : null
+  } catch {
+    return null
   }
 }

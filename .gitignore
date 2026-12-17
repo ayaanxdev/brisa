@@ -1,8 +1,9 @@
-﻿# Environment & local databases
+# Environment & local databases
 .env
 .env.*
 !.env.example
 data/
+backend/data/
 *.db
 *.db-wal
 *.db-shm
@@ -16,26 +17,14 @@ __pycache__/
 
 # Node / Frontend
 node_modules/
+frontend/node_modules/
 frontend/dist/
 .vite/
+*.tsbuildinfo
 
-# Local agent harness skills (keep local, do not push)
+# Local agent harness & tooling folders (keep local, do not push)
 .agent/
 .agents/
 .claude/
 .gemini/
-
-# Runtime, secrets & build outputs
-.env
-backend/data/
-*.db
-.venv/
-__pycache__/
-.pytest_cache/
-.ruff_cache/
-frontend/node_modules/
-frontend/dist/
-
-*.tsbuildinfo
-
-*.tsbuildinfo
+.impeccable/

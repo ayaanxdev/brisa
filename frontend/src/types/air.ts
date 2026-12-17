@@ -132,6 +132,42 @@ export interface CityPreset {
   zoom: number
 }
 
+export type CrisisPresetId =
+  | 'delhi-grap4'
+  | 'bengaluru-inversion'
+  | 'punjab-plume'
+  | 'clean-monsoon'
+
+export interface CrisisPreset {
+  id: CrisisPresetId
+  name: string
+  shortName: string
+  summary: string
+  lat: number
+  lon: number
+  zoom: number
+}
+
+export interface ClaimGuardEvalSummary {
+  suite: string
+  mode: string
+  generated_at: string
+  total_cases: number
+  passed_cases: number
+  grounded_cases: number
+  grounded_pass_count: number
+  slot_verifier_pass_rate: number
+  adversarial_cases: number
+  adversarial_caught_count: number
+  adversarial_catch_rate: number
+  latency_ms: {
+    p50: number
+    mean: number
+    max: number
+  }
+  languages: AdvisoryLanguage[]
+}
+
 export type AdvisoryLanguage = 'en' | 'hi' | 'hinglish' | 'kn'
 
 export type AdvisoryGenerationMode = 'llm_verified' | 'deterministic_fallback'

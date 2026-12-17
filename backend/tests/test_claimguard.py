@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import os
+from pathlib import Path
 from typing import Any, Self
 
 import httpx
@@ -8,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import main
+from app.api import routes
 from app.config import settings
 from app.core import claimguard
 from app.core.claimguard import (
@@ -16,6 +19,7 @@ from app.core.claimguard import (
     generate_advisory,
     verify_advisory_slots,
 )
+from app.evals.claimguard_eval import run_claimguard_eval
 from app.main import app
 
 
@@ -341,6 +345,30 @@ def test_advisory_route_accepts_flat_and_nested_payloads_and_validates(
         )
         assert bad_nested_wind.status_code == 422
 
+        bad_nested_naqi_type = client.post(
+            "/api/v1/air/advisory",
+            json={"language": "en", "aqi": {"india_naqi": "bad"}},
+        )
+        assert bad_nested_naqi_type.status_code == 422
+
+        bad_nested_wind_bool = client.post(
+            "/api/v1/air/advisory",
+            json={"language": "en", "wind": {"speed_ms": True}},
+        )
+        assert bad_nested_wind_bool.status_code == 422
+
+        bad_flat_wind_bool = client.post(
+            "/api/v1/air/advisory",
+            json={"language": "en", "wind_speed_ms": True},
+        )
+        assert bad_flat_wind_bool.status_code == 422
+
+        bad_flat_naqi_bool = client.post(
+            "/api/v1/air/advisory",
+            json={"language": "en", "india_naqi": False},
+        )
+        assert bad_flat_naqi_bool.status_code == 422
+
         zero_override = client.post(
             "/api/v1/air/advisory",
             json={
@@ -456,4 +484,424 @@ async def test_regional_attribution_contradiction_rejected_even_without_numbers(
     assert res.generation_mode == "deterministic_fallback"
     assert res.fallback_reason == "slot_verification_failed"
     assert "regional model estimate" in res.advisory
+
+
+def test_disallowed_pollutant_figure_rejected_even_if_value_matches_pm25() -> None:
+    fg = _sample_fact_graph(regional=False)
+    is_valid, unverified = verify_advisory_slots(
+        "High pollution alert (NAQI 318)",
+        "PM2.5 is 142.3 µg/m³ and PM10 is 142.3 µg/m³ across 4 active ground stations.",
+        ["Wear an N95 mask outdoors."],
+        fg,
+    )
+    assert is_valid is False
+    assert 142.3 in unverified
+
+
+@pytest.mark.asyncio
+async def test_incompatible_unit_mg_m3_rejected_and_falls_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fg = _sample_fact_graph(regional=False)
+
+    # Compatible units remain valid
+    for unit_label in ("µg/m³", "ug/m3"):
+        ok, bad_nums = verify_advisory_slots(
+            "High pollution alert (NAQI 318)",
+            f"PM2.5 is 142.3 {unit_label} across 4 active ground stations.",
+            ["Wear an N95 mask outdoors."],
+            fg,
+        )
+        assert ok is True, f"Expected {unit_label} to pass, got unverified={bad_nums}"
+
+    # Incompatible mg/m³ unit must be rejected and trigger deterministic fallback
+    bad_unit_json = json.dumps(
+        {
+            "headline": "High pollution alert (NAQI 318)",
+            "advisory": "PM2.5 is 142.3 mg/m³ across 4 active ground stations.",
+            "actions": [
+                "Avoid outdoor exposure.",
+                "Wear a sealed N95 mask.",
+                "Keep windows closed.",
+            ],
+        }
+    )
+    client = FakeAsyncClient(
+        FakeJsonResponse(
+            {
+                "candidates": [
+                    {"content": {"parts": [{"text": bad_unit_json}]}},
+                ]
+            }
+        )
+    )
+    monkeypatch.setattr(settings, "gemini_api_key", "gem-key")
+    monkeypatch.setattr(settings, "nvidia_api_key", "")
+    monkeypatch.setattr(claimguard.httpx, "AsyncClient", lambda **kwargs: client)
+
+    res = await generate_advisory(fg, "en")
+    assert res.generation_mode == "deterministic_fallback"
+    assert res.fallback_reason == "slot_verification_failed"
+    assert "mg/m³" not in res.advisory
+    assert "µg/m³" in res.advisory
+
+
+@pytest.mark.asyncio
+async def test_us_epa_aqi_only_derives_severity_instead_of_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "gemini_api_key", "")
+    monkeypatch.setattr(settings, "nvidia_api_key", "")
+
+    fg = FactGraph(
+        pm25_ug_m3=None,
+        india_naqi=None,
+        india_category=None,
+        us_epa_aqi=209,
+        us_category="Very Unhealthy",
+        wind_speed_ms=None,
+        wind_direction_deg=None,
+        upwind_hotspot_count=0,
+        active_station_count=4,
+        is_regional_estimate=False,
+    )
+    res = await generate_advisory(fg, "en")
+
+    assert res.generation_mode == "deterministic_fallback"
+    assert "currently limited" not in res.headline.lower()
+    assert "high pollution alert" in res.headline.lower()
+    assert "EPA AQI 209" in res.headline
+    assert "ground sensor telemetry is currently unavailable" not in "\n".join(res.actions).lower()
+    assert "fused from 4 active ground stations" in res.advisory.lower()
+    is_valid, unverified = verify_advisory_slots(res.headline, res.advisory, res.actions, fg)
+    assert is_valid, f"EPA-only advisory had unverified numbers: {unverified}"
+
+
+@pytest.mark.asyncio
+async def test_claimguard_eval_suite_offline_passes_all_cases(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    out_file = tmp_path / "latest_eval_summary.json"
+    replace_calls: list[tuple[Path, Path]] = []
+    real_replace = os.replace
+
+    def spy_replace(src: str | Path, dst: str | Path) -> None:
+        replace_calls.append((Path(src), Path(dst)))
+        real_replace(src, dst)
+
+    import app.evals.claimguard_eval as eval_mod
+
+    monkeypatch.setattr(eval_mod.os, "replace", spy_replace)
+    summary = await run_claimguard_eval(include_live=False, output_path=out_file)
+
+    assert summary["total_cases"] >= 20
+    assert summary["passed_cases"] == summary["total_cases"]
+    assert summary["slot_verifier_pass_rate"] == 1.0
+    assert summary["adversarial_catch_rate"] == 1.0
+    assert set(summary["languages"]) == {"en", "hi", "hinglish", "kn"}
+    assert summary["latency_ms"]["p50"] >= 0.0
+    assert summary["latency_ms"]["mean"] >= 0.0
+    assert out_file.is_file()
+    assert len(replace_calls) == 1
+    src_path, dst_path = replace_calls[0]
+    assert src_path.parent == out_file.parent
+    assert src_path != out_file
+    assert dst_path == out_file
+    assert [p.name for p in tmp_path.iterdir()] == ["latest_eval_summary.json"]
+    persisted = json.loads(out_file.read_text(encoding="utf-8"))
+    assert persisted["total_cases"] == summary["total_cases"]
+
+
+def test_claimguard_eval_summary_route(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setattr(main, "init_db", lambda: None)
+    missing_path = tmp_path / "missing_eval_summary.json"
+    monkeypatch.setattr(routes, "SUMMARY_OUTPUT_PATH", missing_path)
+
+    with TestClient(app) as client:
+        missing_res = client.get("/api/v1/evals/claimguard")
+        assert missing_res.status_code == 404
+
+        sample_summary = {
+            "suite": "claimguard_multilingual_eval",
+            "total_cases": 25,
+            "slot_verifier_pass_rate": 1.0,
+            "adversarial_catch_rate": 1.0,
+        }
+        missing_path.write_text(json.dumps(sample_summary), encoding="utf-8")
+        ok_res = client.get("/api/v1/evals/claimguard")
+        assert ok_res.status_code == 200
+        assert ok_res.json()["total_cases"] == 25
+
+
+def test_leading_decimal_and_unrecognized_units_and_suffix_pollutant_rejected() -> None:
+    fg = FactGraph(
+        pm25_ug_m3=142.34,
+        india_naqi=318,
+        india_category="Very Poor",
+        us_epa_aqi=209,
+        us_category="Very Unhealthy",
+        wind_speed_ms=5.0,
+        wind_direction_deg=295.0,
+        upwind_hotspot_count=2,
+        active_station_count=4,
+        is_regional_estimate=False,
+    )
+
+    # Leading decimal ".5 m/s" must parse as 0.5 (not 5.0) and fail against wind_speed_ms=5.0
+    ok_leading, bad_leading = verify_advisory_slots(
+        "High pollution alert (NAQI 318)",
+        "PM2.5 is 142.3 µg/m³ with wind speed .5 m/s across 4 active ground stations.",
+        ["Wear an N95 mask.", "Stay indoors.", "Keep windows closed."],
+        fg,
+    )
+    assert ok_leading is False
+    assert 0.5 in bad_leading
+
+    # Unrecognized phrase "metres per minute" on a dimensioned field must be rejected
+    ok_unrec, bad_unrec = verify_advisory_slots(
+        "High pollution alert (NAQI 318)",
+        "PM2.5 is 142.3 µg/m³ with wind speed 5.0 metres per minute.",
+        ["Wear an N95 mask.", "Stay indoors.", "Keep windows closed."],
+        fg,
+    )
+    assert ok_unrec is False
+    assert 5.0 in bad_unrec
+
+    # Unsupported pollutant appearing after a concentration measurement must be rejected
+    ok_suffix_pm10, bad_suffix_pm10 = verify_advisory_slots(
+        "High pollution alert (NAQI 318)",
+        "Concentration is 142.3 µg/m³ of PM10 across 4 active ground stations.",
+        ["Wear an N95 mask.", "Stay indoors.", "Keep windows closed."],
+        fg,
+    )
+    assert ok_suffix_pm10 is False
+    assert 142.3 in bad_suffix_pm10
+
+
+@pytest.mark.asyncio
+async def test_us_epa_aqi_takes_precedence_over_low_pm25(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "gemini_api_key", "")
+    monkeypatch.setattr(settings, "nvidia_api_key", "")
+
+    fg = FactGraph(
+        pm25_ug_m3=8.0,
+        india_naqi=None,
+        india_category=None,
+        us_epa_aqi=180,
+        us_category="Unhealthy",
+        wind_speed_ms=2.5,
+        wind_direction_deg=180.0,
+        upwind_hotspot_count=0,
+        active_station_count=3,
+        is_regional_estimate=False,
+    )
+    res = await generate_advisory(fg, "en")
+
+    assert "poor air quality" in res.headline.lower()
+    assert "EPA AQI 180" in res.headline
+    assert "safe for most people" not in "\n".join(res.actions).lower()
+
+
+@pytest.mark.asyncio
+async def test_contradictory_excellent_guidance_rejected_on_severe_delhi_aqi(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    contradictory_json = json.dumps(
+        {
+            "headline": "Excellent air quality in Delhi today (NAQI 457)",
+            "advisory": "PM2.5 is 392.4 µg/m³ across 6 active ground stations with 2 upwind hotspots.",
+            "actions": [
+                "Enjoy outdoor exercise because air quality is excellent.",
+                "Open windows for fresh air.",
+                "No mask needed outdoors.",
+            ],
+        }
+    )
+    client = FakeAsyncClient(
+        FakeJsonResponse(
+            {
+                "candidates": [
+                    {"content": {"parts": [{"text": contradictory_json}]}},
+                ]
+            }
+        )
+    )
+    monkeypatch.setattr(settings, "gemini_api_key", "gem-key")
+    monkeypatch.setattr(settings, "nvidia_api_key", "")
+    monkeypatch.setattr(claimguard.httpx, "AsyncClient", lambda **kwargs: client)
+
+    delhi_fg = FactGraph(
+        pm25_ug_m3=392.4,
+        india_naqi=457,
+        india_category="Severe",
+        us_epa_aqi=500,
+        us_category="Hazardous",
+        wind_speed_ms=1.8,
+        wind_direction_deg=295.0,
+        upwind_hotspot_count=2,
+        active_station_count=6,
+        is_regional_estimate=False,
+    )
+    res = await generate_advisory(delhi_fg, "en")
+
+    assert res.generation_mode == "deterministic_fallback"
+    assert res.fallback_reason == "slot_verification_failed"
+    assert "excellent" not in res.headline.lower()
+    assert "excellent" not in "\n".join(res.actions).lower()
+
+
+@pytest.mark.asyncio
+async def test_gemini_failure_falls_back_to_nvidia_before_deterministic(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    nvidia_json = json.dumps(
+        {
+            "headline": "High pollution alert (NAQI 318)",
+            "advisory": (
+                "This is a regional model estimate (active ground stations: 0) "
+                "with PM2.5 142.3 µg/m³, US EPA AQI 209, wind speed 2.8 m/s, "
+                "and 2 upwind hotspots."
+            ),
+            "actions": [
+                "Avoid unnecessary outdoor exposure.",
+                "Wear a sealed N95 mask outdoors.",
+                "Keep windows closed.",
+            ],
+        }
+    )
+    calls: list[str] = []
+
+    class DualProviderClient:
+        async def __aenter__(self) -> Self:
+            return self
+
+        async def __aexit__(self, *args: object) -> None:
+            return None
+
+        async def post(self, url: str, **kwargs: Any) -> FakeJsonResponse:
+            calls.append(url)
+            if "generativelanguage.googleapis.com" in url:
+                req = httpx.Request("POST", url)
+                return FakeJsonResponse({}, error=httpx.ConnectTimeout("timeout", request=req))
+            return FakeJsonResponse(
+                {"choices": [{"message": {"content": nvidia_json}}]}
+            )
+
+    monkeypatch.setattr(settings, "gemini_api_key", "gem-key")
+    monkeypatch.setattr(settings, "nvidia_api_key", "nv-key")
+    monkeypatch.setattr(claimguard.httpx, "AsyncClient", lambda **kwargs: DualProviderClient())
+
+    fg = _sample_fact_graph(regional=True)
+    res = await generate_advisory(fg, "en")
+
+    assert res.generation_mode == "llm_verified"
+    assert res.fallback_reason is None
+    assert len(calls) == 2
+    assert "generativelanguage.googleapis.com" in calls[0]
+    assert calls[1] == claimguard.NVIDIA_NIM_ENDPOINT
+    assert "This is a regional model estimate (active ground stations: 0)" in res.advisory
+
+
+def test_settings_rejects_non_positive_or_non_finite_claimguard_timeout() -> None:
+    from pydantic import ValidationError
+
+    from app.config import Settings
+
+    assert Settings(claimguard_timeout_seconds=8.0).claimguard_timeout_seconds == 8.0
+    for bad in (0.0, -1.5, float("nan"), float("inf")):
+        with pytest.raises(ValidationError):
+            Settings(claimguard_timeout_seconds=bad)
+
+
+def test_adjacent_one_decimal_pm25_rejected() -> None:
+    fg = FactGraph(
+        pm25_ug_m3=8.5,
+        india_naqi=14,
+        india_category="Good",
+        us_epa_aqi=48,
+        us_category="Good",
+        wind_speed_ms=6.2,
+        wind_direction_deg=235.0,
+        upwind_hotspot_count=0,
+        active_station_count=4,
+        is_regional_estimate=False,
+    )
+    ok_exact, _ = verify_advisory_slots(
+        "Air quality is Good (NAQI 14)",
+        "PM2.5 is 8.5 µg/m³ across 4 active ground stations.",
+        ["Outdoor exercise is safe."],
+        fg,
+    )
+    assert ok_exact is True
+
+    ok_adjacent, bad_adjacent = verify_advisory_slots(
+        "Air quality is Good (NAQI 14)",
+        "PM2.5 is 8.6 µg/m³ across 4 active ground stations.",
+        ["Outdoor exercise is safe."],
+        fg,
+    )
+    assert ok_adjacent is False
+    assert 8.6 in bad_adjacent
+
+
+def test_air_current_payload_passes_advisory_route_and_rejects_oversized_fields(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(main, "init_db", lambda: None)
+    monkeypatch.setattr(settings, "gemini_api_key", "")
+    monkeypatch.setattr(settings, "nvidia_api_key", "")
+
+    current_like_payload = {
+        "coordinates": {"lat": 12.9716, "lon": 77.5946},
+        "source_type": "live_fused",
+        "cache_hit": False,
+        "pm25_ug_m3": 142.3,
+        "pm25_uncertainty_ug_m3": 9.4,
+        "wind": {"speed_ms": 2.8, "from_deg": 295.0, "temperature_c": 24.5},
+        "aqi": {
+            "india_naqi": 318.0,
+            "india_category": "Very Poor",
+            "india_prominent_pollutant": "PM2.5",
+            "india_official_compliant": True,
+            "estimated_grap_stage": "Stage II",
+            "us_epa_aqi": 209,
+            "us_epa_category": "Very Unhealthy",
+        },
+        "provenance": {
+            "used_stations": [
+                {"station_id": "s1", "station_name": "BTM", "pm25_ug_m3": 140.0},
+                {"station_id": "s2", "station_name": "Hebbal", "pm25_ug_m3": 145.0},
+            ],
+            "excluded_stations": [],
+            "spike_rejections": [],
+        },
+        "thermal_hotspots": {"count_50km": 3, "upwind_count": 2, "nearest_km": 11.2, "max_frp_mw": 28.0},
+    }
+
+    with TestClient(app) as client:
+        ok_res = client.post("/api/v1/air/advisory", json=current_like_payload)
+        assert ok_res.status_code == 200
+        slots = ok_res.json()["verified_slots"]
+        assert slots["india_naqi"] == 318
+        assert slots["us_epa_aqi"] == 209
+        assert slots["active_station_count"] == 2
+        assert slots["upwind_hotspot_count"] == 2
+
+        bad_cat = client.post(
+            "/api/v1/air/advisory",
+            json={"language": "en", "india_category": "X" * 65},
+        )
+        assert bad_cat.status_code == 422
+
+        bad_src = client.post(
+            "/api/v1/air/advisory",
+            json={"language": "en", "source_type": "S" * 65},
+        )
+        assert bad_src.status_code == 422
 

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -21,6 +23,13 @@ class Settings(BaseSettings):
     database_url: str = f"sqlite:///{(_REPO_ROOT / 'data' / 'brisa.db').as_posix()}"
     refresh_interval_minutes: int = 20
     stale_station_max_hours: float = 6.0
+
+    @field_validator("claimguard_timeout_seconds")
+    @classmethod
+    def _validate_claimguard_timeout(cls, value: float) -> float:
+        if not math.isfinite(value) or value <= 0.0:
+            raise ValueError("claimguard_timeout_seconds must be finite and > 0")
+        return value
 
 
 settings = Settings()
