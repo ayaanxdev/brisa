@@ -83,11 +83,25 @@ function TrendSparkline48h({
   const yForVal = (val: number) =>
     padY + plotH - ((val - minVal) / span) * plotH
 
-  const pathD = points
-    .map(
-      (pt, i) =>
-        `${i === 0 ? 'M' : 'L'}${xForIdx(i).toFixed(1)},${yForVal(pt.pm25_ug_m3).toFixed(1)}`,
-    )
+  const coords = points.map((pt, i) => ({
+    x: xForIdx(i),
+    y: yForVal(pt.pm25_ug_m3),
+  }))
+
+  const clampY = (y: number) => Math.max(padY, Math.min(padY + plotH, y))
+
+  const pathD = coords
+    .map((p1, i) => {
+      if (i === 0) return `M${p1.x.toFixed(1)},${p1.y.toFixed(1)}`
+      const p0 = coords[Math.max(0, i - 2)]
+      const prev = coords[i - 1]
+      const p3 = coords[Math.min(coords.length - 1, i + 1)]
+      const cp1x = prev.x + (p1.x - p0.x) / 6
+      const cp1y = clampY(prev.y + (p1.y - p0.y) / 6)
+      const cp2x = p1.x - (p3.x - prev.x) / 6
+      const cp2y = clampY(p1.y - (p3.y - prev.y) / 6)
+      return `C${cp1x.toFixed(1)},${cp1y.toFixed(1)} ${cp2x.toFixed(1)},${cp2y.toFixed(1)} ${p1.x.toFixed(1)},${p1.y.toFixed(1)}`
+    })
     .join(' ')
 
   const areaD = `${pathD} L${xForIdx(points.length - 1).toFixed(1)},${(padY + plotH).toFixed(1)} L${xForIdx(0).toFixed(1)},${(padY + plotH).toFixed(1)} Z`
@@ -137,10 +151,25 @@ function TrendSparkline48h({
       >
         <defs>
           <linearGradient id="brisa-trend-fill" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#38bdf8" stopOpacity="0.24" />
-            <stop offset="100%" stopColor="#38bdf8" stopOpacity="0.01" />
+            <stop offset="0%" stopColor="#38bdf8" stopOpacity="0.20" />
+            <stop offset="100%" stopColor="#111113" stopOpacity="0" />
           </linearGradient>
         </defs>
+
+        {[0, 0.5, 1].map((frac) => {
+          const y = padY + plotH * frac
+          return (
+            <line
+              key={frac}
+              x1={padX}
+              x2={width - padX}
+              y1={y}
+              y2={y}
+              stroke="rgba(255, 255, 255, 0.05)"
+              strokeWidth={1}
+            />
+          )
+        })}
 
         {winStartIdx >= 0 && winEndIdx > winStartIdx && (
           <rect
@@ -149,7 +178,7 @@ function TrendSparkline48h({
             width={Math.max(6, xForIdx(winEndIdx) - xForIdx(winStartIdx))}
             height={plotH + 4}
             rx={3}
-            fill="rgba(52, 211, 153, 0.16)"
+            fill="rgba(52, 211, 153, 0.14)"
           />
         )}
 
@@ -158,7 +187,7 @@ function TrendSparkline48h({
           d={pathD}
           fill="none"
           stroke="#38bdf8"
-          strokeWidth={1.6}
+          strokeWidth={1.5}
           strokeLinejoin="round"
           strokeLinecap="round"
         />
@@ -168,7 +197,7 @@ function TrendSparkline48h({
           y1={padY - 2}
           x2={nowX}
           y2={padY + plotH + 2}
-          stroke="rgba(255, 255, 255, 0.25)"
+          stroke="rgba(255, 255, 255, 0.22)"
           strokeWidth={1}
           strokeDasharray="2 3"
         />
@@ -177,7 +206,7 @@ function TrendSparkline48h({
           cy={yForVal(points[nowIdx].pm25_ug_m3)}
           r={2.5}
           fill="#38bdf8"
-          stroke="#06090f"
+          stroke="#111113"
           strokeWidth={1.2}
         />
 
@@ -187,15 +216,15 @@ function TrendSparkline48h({
             cy={yForVal(points[winDotIdx].pm25_ug_m3)}
             r={2.6}
             fill="#34d399"
-            stroke="#06090f"
+            stroke="#111113"
             strokeWidth={1.2}
           />
         )}
       </svg>
 
-      <div className="flex items-center justify-between text-[10px] tabular-nums text-slate-400">
+      <div className="flex items-center justify-between text-[11px] tabular-nums text-[#71717A]">
         <span>-24h</span>
-        <span className="text-slate-300">Now</span>
+        <span className="text-[#A1A1AA]">Now</span>
         <span>+24h</span>
       </div>
     </div>
@@ -286,7 +315,7 @@ export function AirTelemetryPanel({
       <button
         type="button"
         onClick={onToggleCollapse}
-        className="glass-pill pointer-events-auto inline-flex min-h-[36px] items-center gap-3 rounded-full px-4 py-2 text-xs text-slate-100 transition-colors hover:bg-white/10"
+        className="glass-pill pointer-events-auto inline-flex min-h-[36px] items-center gap-3 rounded-lg px-3.5 py-2 text-xs text-[#FAFAFA] transition-colors hover:bg-white/[0.06]"
         aria-label="Expand air quality telemetry panel"
       >
         <span
@@ -297,12 +326,12 @@ export function AirTelemetryPanel({
         <span className="font-semibold tabular-nums">
           {air?.pm25_ug_m3 != null ? `${air.pm25_ug_m3.toFixed(1)} µg/m³` : '--'}
         </span>
-        <span className="text-slate-300 tabular-nums">
+        <span className="text-[#71717A] tabular-nums">
           NAQI {air?.aqi.india_naqi ?? '--'}
         </span>
         <ChevronUp
           aria-hidden="true"
-          className="h-3.5 w-3.5 rotate-180 text-slate-300"
+          className="h-3.5 w-3.5 rotate-180 text-[#A1A1AA]"
         />
       </button>
     )
@@ -313,16 +342,16 @@ export function AirTelemetryPanel({
   return (
     <aside
       aria-label="Air quality telemetry and provenance"
-      className="glass-panel brisa-scroll pointer-events-auto flex max-h-full w-[min(calc(100vw-2rem),390px)] flex-col overflow-y-auto rounded-3xl text-slate-100"
+      className="glass-panel brisa-scroll pointer-events-auto flex max-h-full w-[min(calc(100vw-2rem),390px)] flex-col overflow-y-auto rounded-xl text-[#FAFAFA]"
     >
       {/* Header status strip */}
       <div className="flex items-center justify-between gap-2 border-b border-white/[0.08] px-5 py-3.5">
-        <div className="flex min-w-0 items-center gap-2 text-xs text-slate-200">
+        <div className="flex min-w-0 items-center gap-2 text-xs text-[#FAFAFA]">
           <Activity
             aria-hidden="true"
-            className="h-3.5 w-3.5 shrink-0 text-sky-400"
+            className="h-3.5 w-3.5 shrink-0 text-[#A1A1AA]"
           />
-          <span className="truncate text-[11px] font-semibold uppercase tracking-[0.1em] text-slate-200">
+          <span className="truncate text-[11px] font-semibold uppercase tracking-[0.1em] text-[#A1A1AA]">
             {air
               ? formatSourceLabel(air.source_type)
               : loading
@@ -330,14 +359,14 @@ export function AirTelemetryPanel({
                 : 'Unavailable'}
           </span>
           {isSampleFallback && (
-            <span className="shrink-0 rounded-full border border-amber-400/40 bg-amber-400/14 px-2 py-0.5 text-[10px] font-medium text-amber-200">
+            <span className="shrink-0 rounded-md border border-amber-500/20 bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-400">
               {sampleLabel ?? 'Sample Fallback'}
             </span>
           )}
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
-          <span className="tabular-nums text-[11px] text-slate-300">
+          <span className="tabular-nums text-[11px] text-[#71717A]">
             {loading
               ? 'Syncing…'
               : air
@@ -367,7 +396,7 @@ export function AirTelemetryPanel({
           <>
             <div className="flex items-baseline justify-between gap-4">
               <div>
-                <div className="brisa-section-label text-slate-300">
+                <div className="brisa-section-label">
                   Fused PM2.5
                 </div>
                 <div className="mt-1 flex items-baseline gap-2 tabular-nums">
@@ -379,20 +408,20 @@ export function AirTelemetryPanel({
                       ? air.pm25_ug_m3.toFixed(1)
                       : '--'}
                   </span>
-                  <span className="text-sm text-slate-300">µg/m³</span>
+                  <span className="text-sm text-[#71717A]">µg/m³</span>
                 </div>
               </div>
 
               <div className="text-right tabular-nums">
-                <div className="text-[11px] font-medium uppercase tracking-[0.08em] text-slate-300">
+                <div className="text-[11px] font-medium uppercase tracking-[0.08em] text-[#71717A]">
                   Uncertainty
                 </div>
-                <div className="mt-1 text-lg font-medium text-slate-100">
+                <div className="mt-1 text-lg font-semibold text-[#FAFAFA]">
                   {air?.pm25_uncertainty_ug_m3 != null
                     ? `±${air.pm25_uncertainty_ug_m3.toFixed(1)}`
                     : '--'}
                 </div>
-                <div className="text-[11px] text-slate-300/80">
+                <div className="text-[11px] text-[#71717A]">
                   IDW + spread
                 </div>
               </div>
@@ -401,22 +430,22 @@ export function AirTelemetryPanel({
             {/* Dual Index: India NAQI & US EPA AQI */}
             <div className="mt-4 flex items-stretch justify-between gap-4 border-t border-white/[0.08] pt-3.5">
               <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-[0.08em] text-slate-300">
+                <div className="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-[0.08em] text-[#71717A]">
                   <Gauge
                     aria-hidden="true"
-                    className="h-3.5 w-3.5 shrink-0 text-slate-300"
+                    className="h-3.5 w-3.5 shrink-0 text-[#71717A]"
                   />
                   <span>India NAQI</span>
                 </div>
                 <div className="mt-1 flex items-baseline gap-2 tabular-nums">
-                  <span className="text-2xl font-semibold text-white">
+                  <span className="text-2xl font-semibold text-[#FAFAFA]">
                     {air?.aqi.india_naqi ?? '--'}
                   </span>
                   <span className={`truncate text-xs font-medium ${tone.text}`}>
                     {air?.aqi.india_category ?? 'Unavailable'}
                   </span>
                 </div>
-                <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-300/90">
+                <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-[#71717A]">
                   <span>{air?.aqi.india_prominent_pollutant ?? 'PM2.5'}</span>
                   <span aria-hidden="true">·</span>
                   <span>
@@ -430,15 +459,15 @@ export function AirTelemetryPanel({
               <div aria-hidden="true" className="w-px bg-white/[0.08]" />
 
               <div className="min-w-0 flex-1 text-right">
-                <div className="text-[11px] font-medium uppercase tracking-[0.08em] text-slate-300">
+                <div className="text-[11px] font-medium uppercase tracking-[0.08em] text-[#71717A]">
                   US EPA AQI (2024)
                 </div>
                 <div className="mt-1 flex items-baseline justify-end gap-2 tabular-nums">
-                  <span className="text-2xl font-semibold text-white">
+                  <span className="text-2xl font-semibold text-[#FAFAFA]">
                     {air?.aqi.us_epa_aqi ?? '--'}
                   </span>
                 </div>
-                <div className="mt-0.5 truncate text-[11px] text-slate-300/90">
+                <div className="mt-0.5 truncate text-[11px] text-[#71717A]">
                   {air?.aqi.us_epa_category ?? 'Unavailable'}
                 </div>
               </div>
@@ -446,10 +475,10 @@ export function AirTelemetryPanel({
 
             {air?.aqi.estimated_grap_stage &&
               air.aqi.estimated_grap_stage !== 'None' && (
-                <div className="mt-3.5 flex items-center gap-2 rounded-2xl border border-rose-400/35 bg-rose-500/12 px-3 py-2 text-xs text-rose-100">
+                <div className="mt-3.5 flex items-center gap-2 rounded-lg border border-rose-500/20 bg-rose-500/10 px-3 py-2 text-xs text-rose-400">
                   <ShieldAlert
                     aria-hidden="true"
-                    className="h-3.5 w-3.5 shrink-0 text-rose-300"
+                    className="h-3.5 w-3.5 shrink-0 text-rose-400"
                   />
                   <span className="font-medium">
                     Est. GRAP: {air.aqi.estimated_grap_stage}
@@ -463,23 +492,23 @@ export function AirTelemetryPanel({
       {/* Atmospheric Wind & NASA FIRMS Thermal Summary */}
       <div className="space-y-2.5 border-b border-white/[0.08] px-5 py-3.5">
         <div className="flex items-center justify-between gap-2 text-xs tabular-nums">
-          <div className="flex min-w-0 items-center gap-2 text-slate-200">
+          <div className="flex min-w-0 items-center gap-2 text-zinc-200">
             <Wind
               aria-hidden="true"
-              className="h-3.5 w-3.5 shrink-0 text-sky-400"
+              className="h-3.5 w-3.5 shrink-0 text-zinc-400"
             />
             <span>
               {air?.wind.speed_ms != null
                 ? `${air.wind.speed_ms.toFixed(1)} m/s`
                 : '-- m/s'}
             </span>
-            <span className="text-slate-400" aria-hidden="true">
+            <span className="text-zinc-500" aria-hidden="true">
               ·
             </span>
-            <span className="inline-flex items-center gap-1 text-slate-200">
+            <span className="inline-flex items-center gap-1 text-zinc-200">
               <Navigation2
                 aria-hidden="true"
-                className="h-3 w-3 shrink-0 text-sky-300 transition-transform duration-300"
+                className="h-3 w-3 shrink-0 text-zinc-300 transition-transform duration-300"
                 style={{
                   transform: `rotate(${windToward ?? 0}deg)`,
                 }}
@@ -488,10 +517,10 @@ export function AirTelemetryPanel({
               {windFrom != null ? `${Math.round(windFrom)}°` : '--'})
             </span>
           </div>
-          <div className="flex shrink-0 items-center gap-1 text-slate-200">
+          <div className="flex shrink-0 items-center gap-1 text-zinc-200">
             <Thermometer
               aria-hidden="true"
-              className="h-3.5 w-3.5 text-slate-300"
+              className="h-3.5 w-3.5 text-zinc-400"
             />
             <span>
               {air?.wind.temperature_c != null
@@ -502,7 +531,7 @@ export function AirTelemetryPanel({
         </div>
 
         <div className="flex items-center justify-between gap-2 text-xs tabular-nums">
-          <div className="flex items-center gap-2 text-slate-200">
+          <div className="flex items-center gap-2 text-zinc-200">
             <Flame
               aria-hidden="true"
               className="h-3.5 w-3.5 shrink-0 text-amber-400"
@@ -512,7 +541,7 @@ export function AirTelemetryPanel({
               (50 km)
             </span>
           </div>
-          <div className="flex items-center gap-1.5 text-[11px] text-slate-300">
+          <div className="flex items-center gap-1.5 text-[11px] text-zinc-400">
             <span
               className={
                 upwindHotspots.length > 0 ? 'font-medium text-rose-300' : ''
@@ -531,10 +560,10 @@ export function AirTelemetryPanel({
         </div>
 
         <div className="flex items-center justify-between gap-2 pt-0.5 text-xs tabular-nums">
-          <div className="flex items-center gap-2 text-slate-200">
+          <div className="flex items-center gap-2 text-zinc-200">
             <Eye
               aria-hidden="true"
-              className="h-3.5 w-3.5 shrink-0 text-sky-400"
+              className="h-3.5 w-3.5 shrink-0 text-zinc-400"
             />
             <span>
               {mieVisibility.isClearAirBaseline
@@ -551,15 +580,15 @@ export function AirTelemetryPanel({
               type="button"
               onClick={onToggleSimulator}
               aria-pressed={simulatorOpen}
-              className={`inline-flex min-h-[28px] items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-medium transition-colors ${
+              className={`inline-flex min-h-[28px] items-center gap-1.5 rounded-lg border px-3 py-1 text-[11px] font-medium transition-colors ${
                 simulatorOpen
-                  ? 'border-sky-400/50 bg-sky-500/24 text-sky-100'
-                  : 'border-white/[0.12] bg-white/[0.05] text-slate-200 hover:bg-white/10 hover:text-white'
+                  ? 'border-white/[0.14] bg-white/[0.08] text-[#FAFAFA]'
+                  : 'border-white/[0.08] bg-[#18181B] text-[#A1A1AA] hover:bg-white/[0.06] hover:text-[#FAFAFA]'
               }`}
             >
               <SlidersHorizontal
                 aria-hidden="true"
-                className="h-3 w-3 text-sky-300"
+                className="h-3 w-3 text-[#A1A1AA]"
               />
               <span>{simulatorOpen ? 'Hide Simulator' : 'Haze & Lung Lab'}</span>
             </button>
@@ -571,20 +600,20 @@ export function AirTelemetryPanel({
       {air && (
         <div className="space-y-3 border-b border-white/[0.08] px-5 py-3.5">
           {air.cleanest_window_24h && (
-            <div className="flex items-center justify-between gap-3 rounded-2xl border border-emerald-400/25 bg-emerald-500/[0.08] px-3 py-2 text-xs tabular-nums">
+            <div className="flex items-center justify-between gap-3 rounded-lg border border-emerald-500/20 bg-emerald-500/10 px-3 py-2 text-xs tabular-nums">
               <div className="flex min-w-0 items-center gap-2">
                 <Clock
                   aria-hidden="true"
-                  className="h-3.5 w-3.5 shrink-0 text-emerald-300"
+                  className="h-3.5 w-3.5 shrink-0 text-emerald-400"
                 />
                 <div className="min-w-0">
-                  <div className="text-[10px] font-semibold uppercase tracking-[0.09em] text-emerald-200/90">
+                  <div className="text-[11px] font-semibold uppercase tracking-[0.08em] text-emerald-400">
                     Cleanest Walk Window (24h)
                   </div>
-                  <div className="truncate text-slate-100">
+                  <div className="truncate text-[#FAFAFA]">
                     {formatHourShort(air.cleanest_window_24h.start_time)}–
                     {formatHourShort(air.cleanest_window_24h.end_time)}{' '}
-                    <span className="text-slate-300">
+                    <span className="text-[#A1A1AA]">
                       ·{' '}
                       {air.cleanest_window_24h.hours_ahead === 0
                         ? 'Now'
@@ -594,10 +623,10 @@ export function AirTelemetryPanel({
                 </div>
               </div>
               <div className="shrink-0 text-right">
-                <div className="font-semibold text-emerald-200">
+                <div className="font-semibold text-emerald-400">
                   {air.cleanest_window_24h.avg_pm25_ug_m3.toFixed(1)}
                 </div>
-                <div className="text-[10px] text-emerald-200/75">µg/m³</div>
+                <div className="text-[11px] text-emerald-400/80">µg/m³</div>
               </div>
             </div>
           )}
@@ -606,7 +635,7 @@ export function AirTelemetryPanel({
             <div className="space-y-1.5">
               <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums">
                 <span className="brisa-section-label">48h PM2.5 Trend</span>
-                <span className="text-slate-300">
+                <span className="text-[#71717A]">
                   {Math.min(
                     ...air.pm25_trend_48h.map((p) => p.pm25_ug_m3),
                   ).toFixed(0)}
@@ -627,7 +656,7 @@ export function AirTelemetryPanel({
           {air.pollutants && (
             <div className="space-y-1.5">
               <div className="brisa-section-label">6-Pollutant Snapshot</div>
-              <div className="grid grid-cols-3 gap-px overflow-hidden rounded-2xl border border-white/[0.08] bg-white/[0.08] tabular-nums">
+              <div className="grid grid-cols-3 gap-px overflow-hidden rounded-lg border border-white/[0.08] bg-white/[0.08] tabular-nums">
                 {(
                   [
                     {
@@ -670,14 +699,14 @@ export function AirTelemetryPanel({
                 ).map((item) => (
                   <div
                     key={item.key}
-                    className="bg-[#080d18]/95 px-2.5 py-1.5"
+                    className="bg-[#111113] px-2.5 py-1.5"
                   >
-                    <div className="text-[10px] font-medium text-slate-400">
+                    <div className="text-[11px] font-medium text-[#71717A]">
                       {item.key}
                     </div>
-                    <div className="mt-0.5 text-xs font-semibold text-slate-100">
+                    <div className="mt-0.5 text-xs font-semibold text-[#FAFAFA]">
                       {item.value != null ? item.value.toFixed(item.decimals) : '--'}{' '}
-                      <span className="text-[10px] font-normal text-slate-400">
+                      <span className="text-[11px] font-normal text-[#71717A]">
                         {item.unit}
                       </span>
                     </div>
@@ -695,7 +724,7 @@ export function AirTelemetryPanel({
           <div className="flex items-center gap-1.5">
             <ShieldCheck
               aria-hidden="true"
-              className="h-3.5 w-3.5 text-sky-400"
+              className="h-3.5 w-3.5 text-[#A1A1AA]"
             />
             <h2
               title={BRAND.advisoryEngineName}
@@ -707,10 +736,10 @@ export function AirTelemetryPanel({
 
           {advisory && (
             <span
-              className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${
+              className={`rounded-md border px-2 py-0.5 text-[10px] font-medium ${
                 advisory.generation_mode === 'llm_verified'
-                  ? 'border-emerald-400/35 bg-emerald-400/12 text-emerald-200'
-                  : 'border-white/[0.12] bg-white/[0.05] text-slate-300'
+                  ? 'border-emerald-500/20 bg-emerald-500/10 text-emerald-400'
+                  : 'border-white/[0.08] bg-[#18181B] text-[#A1A1AA]'
               }`}
             >
               {advisory.generation_mode === 'llm_verified'
@@ -736,8 +765,8 @@ export function AirTelemetryPanel({
                 onClick={() => onAdvisoryLanguageChange(lang.id)}
                 className={`brisa-segmented-btn px-2 py-1.5 text-[11px] leading-tight ${
                   active
-                    ? 'border-sky-400/45 bg-sky-500/24 text-sky-100'
-                    : 'text-slate-300 hover:text-white'
+                    ? 'border-white/[0.14] bg-white/[0.08] text-[#FAFAFA]'
+                    : 'text-[#A1A1AA] hover:bg-white/[0.06] hover:text-[#FAFAFA]'
                 }`}
               >
                 {lang.label}
@@ -765,18 +794,18 @@ export function AirTelemetryPanel({
               <p className="text-[13px] font-semibold leading-snug text-white">
                 {advisory.headline}
               </p>
-              <p className="text-xs leading-relaxed text-slate-200/90">
+              <p className="text-xs leading-relaxed text-zinc-300">
                 {advisory.advisory}
               </p>
               <ul className="space-y-1.5 pt-0.5">
                 {advisory.actions.map((action, idx) => (
                   <li
                     key={idx}
-                    className="flex items-start gap-2 text-xs leading-snug text-slate-200"
+                    className="flex items-start gap-2 text-xs leading-snug text-zinc-200"
                   >
                     <span
                       aria-hidden="true"
-                      className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-sky-400/85"
+                      className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-zinc-400"
                     />
                     <span>{action}</span>
                   </li>
@@ -784,7 +813,7 @@ export function AirTelemetryPanel({
               </ul>
             </div>
           ) : (
-            <p className="text-xs text-slate-300/85">
+            <p className="text-xs text-zinc-400">
               Waiting for air-quality reading…
             </p>
           )}
@@ -795,7 +824,7 @@ export function AirTelemetryPanel({
       <div className="px-5 py-4">
         <div className="mb-2.5 flex items-center justify-between gap-2">
           <h2 className="brisa-section-label">Station Weight Provenance</h2>
-          <span className="tabular-nums text-[11px] text-slate-300">
+          <span className="tabular-nums text-[11px] text-zinc-400">
             {usedStations.length} active ·{' '}
             {excludedStations.length + spikeRejections.length} filtered
           </span>
@@ -803,7 +832,7 @@ export function AirTelemetryPanel({
 
         {chartData.length > 0 && (
           <div className="mb-3 space-y-1.5">
-            <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-300">
+            <div className="flex flex-wrap items-center gap-3 text-[11px] text-zinc-400">
               <span className="inline-flex items-center gap-1.5">
                 <span
                   aria-hidden="true"
@@ -832,18 +861,18 @@ export function AirTelemetryPanel({
                     type="category"
                     dataKey="name"
                     width={96}
-                    tick={{ fill: '#e2e8f0', fontSize: 10.5 }}
+                    tick={{ fill: '#d4d4d8', fontSize: 10.5 }}
                     axisLine={false}
                     tickLine={false}
                   />
                   <Tooltip
                     cursor={{ fill: 'rgba(255,255,255,0.05)' }}
                     contentStyle={{
-                      backgroundColor: 'rgba(9, 13, 22, 0.96)',
-                      border: '1px solid rgba(255,255,255,0.14)',
+                      backgroundColor: 'rgba(17, 17, 19, 0.96)',
+                      border: '1px solid rgba(255,255,255,0.10)',
                       borderRadius: '12px',
                       fontSize: '11px',
-                      color: '#f1f5f9',
+                      color: '#f4f4f5',
                     }}
                     formatter={(value: number, _name, item) => [
                       `${value}% (${item.payload.pm25} µg/m³)`,
@@ -864,7 +893,7 @@ export function AirTelemetryPanel({
                       position="right"
                       formatter={(val: number) => `${val}%`}
                       style={{
-                        fill: '#e2e8f0',
+                        fill: '#d4d4d8',
                         fontSize: 10.5,
                         fontVariantNumeric: 'tabular-nums',
                       }}
@@ -897,25 +926,25 @@ export function AirTelemetryPanel({
               >
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-1.5">
-                    <span className="truncate font-medium text-slate-100">
+                    <span className="truncate font-medium text-[#FAFAFA]">
                       {s.station_name}
                     </span>
                     {upwind && (
-                      <span className="shrink-0 rounded-full border border-sky-400/45 bg-sky-400/15 px-1.5 py-0.5 text-[10px] font-semibold tracking-wider text-sky-200">
+                      <span className="shrink-0 rounded-md border border-sky-500/20 bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-semibold tracking-wider text-sky-400">
                         UPWIND
                       </span>
                     )}
                   </div>
-                  <div className="mt-0.5 tabular-nums text-[11px] text-slate-300/85">
+                  <div className="mt-0.5 tabular-nums text-[11px] text-[#71717A]">
                     {s.distance_km.toFixed(1)} km · {s.age_hours.toFixed(1)}h
                     ago · w={s.weight.toFixed(4)}
                   </div>
                 </div>
                 <div className="shrink-0 text-right tabular-nums">
-                  <div className="font-semibold text-white">
+                  <div className="font-semibold text-[#FAFAFA]">
                     {s.pm25_ug_m3.toFixed(1)}
                   </div>
-                  <div className="text-[11px] font-medium text-sky-300">
+                  <div className="text-[11px] font-medium text-sky-400">
                     {(s.weight_share * 100).toFixed(1)}%
                   </div>
                 </div>
@@ -957,24 +986,24 @@ export function AirTelemetryPanel({
           {excludedStations.map((s) => (
             <div
               key={s.station_id}
-              className="flex items-center justify-between gap-2 py-2 text-xs text-slate-300 first:pt-0 last:pb-0"
+              className="flex items-center justify-between gap-2 py-2 text-xs text-zinc-400 first:pt-0 last:pb-0"
             >
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-1.5">
                   <Ban
                     aria-hidden="true"
-                    className="h-3.5 w-3.5 shrink-0 text-slate-300/80"
+                    className="h-3.5 w-3.5 shrink-0 text-zinc-400"
                   />
-                  <span className="truncate line-through decoration-slate-400">
+                  <span className="truncate line-through decoration-zinc-500">
                     {s.station_name}
                   </span>
                 </div>
-                <div className="mt-0.5 tabular-nums text-[11px] text-slate-300/80">
+                <div className="mt-0.5 tabular-nums text-[11px] text-zinc-400">
                   {formatRejectionReason(s.reason)} · {s.age_hours.toFixed(1)}h
                   old
                 </div>
               </div>
-              <div className="shrink-0 text-[10px] font-semibold uppercase tracking-wider text-slate-300/85">
+              <div className="shrink-0 text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
                 Excluded
               </div>
             </div>
@@ -991,7 +1020,7 @@ export function AirTelemetryPanel({
             usedStations.length === 0 &&
             excludedStations.length === 0 &&
             spikeRejections.length === 0 && (
-              <div className="py-2 text-xs text-slate-300">
+              <div className="py-2 text-xs text-zinc-400">
                 {air.source_type === 'regional_estimate'
                   ? 'No nearby OpenAQ ground stations within 25 km; using Open-Meteo regional estimate.'
                   : 'No nearby OpenAQ ground stations or regional PM2.5 estimate available.'}

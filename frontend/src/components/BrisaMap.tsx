@@ -17,7 +17,13 @@ import maplibregl, {
   type StyleSpecification,
 } from 'maplibre-gl'
 import { BRAND } from '../config/brand'
-import type { CurrentAirResponse, HotspotItem } from '../types/air'
+import type {
+  CurrentAirResponse,
+  HotspotItem,
+  PinnedPlace,
+  RouteComparisonResponse,
+} from '../types/air'
+import { MAX_PINNED_PLACES } from '../lib/pinnedPlaces'
 import {
   buildSmokeConeCoords,
   buildUpwindSectorCoords,
@@ -82,7 +88,7 @@ function buildFallbackDarkStyle(): StyleSpecification {
         id: 'bg',
         type: 'background',
         paint: {
-          'background-color': '#060a12',
+          'background-color': '#09090b',
         },
       },
       {
@@ -109,64 +115,31 @@ function buildFallbackDarkStyle(): StyleSpecification {
   }
 }
 
-interface PinnedPlace {
-  id: string
-  label: string
-  lat: number
-  lon: number
-}
-
-const PINNED_PLACES_KEY = 'brisa.pinned_places.v1'
-const MAX_PINNED_PLACES = 4
 const QUICK_PIN_LABELS = ['Home', 'Work', 'Campus', 'Park'] as const
 
-function loadPinnedPlaces(): PinnedPlace[] {
-  if (typeof window === 'undefined') return []
-  try {
-    const raw = window.localStorage.getItem(PINNED_PLACES_KEY)
-    if (!raw) return []
-    const parsed: unknown = JSON.parse(raw)
-    if (!Array.isArray(parsed)) return []
-    return parsed
-      .filter((item): item is PinnedPlace => {
-        if (typeof item !== 'object' || item === null) return false
-        const r = item as Record<string, unknown>
-        return (
-          typeof r.id === 'string' &&
-          r.id.length > 0 &&
-          typeof r.label === 'string' &&
-          r.label.trim().length > 0 &&
-          typeof r.lat === 'number' &&
-          Number.isFinite(r.lat) &&
-          r.lat >= -90 &&
-          r.lat <= 90 &&
-          typeof r.lon === 'number' &&
-          Number.isFinite(r.lon) &&
-          r.lon >= -180 &&
-          r.lon <= 180
-        )
-      })
-      .slice(0, MAX_PINNED_PLACES)
-  } catch {
-    return []
-  }
-}
-
-function savePinnedPlaces(places: PinnedPlace[]): void {
-  if (typeof window === 'undefined') return
-  try {
-    window.localStorage.setItem(PINNED_PLACES_KEY, JSON.stringify(places))
-  } catch {
-    // Storage quota or restricted mode
-  }
+interface RouteEndpointCoord {
+  lat: number
+  lon: number
+  label?: string
 }
 
 interface BrisaMapProps {
-  target: { lat: number; lon: number; zoom?: number }
+  target: { lat: number; lon: number; zoom?: number; seq?: number }
   air: CurrentAirResponse | null
   hotspots: HotspotItem[]
   drawerOpen: boolean
   panelCollapsed: boolean
+  pinnedPlaces: PinnedPlace[]
+  onSavePinnedPlace: (label: string) => void
+  onRemovePinnedPlace: (id: string) => void
+  routeData?: RouteComparisonResponse | null
+  isRoutingActive?: boolean
+  selectedRouteId?: string | null
+  onSelectRoute?: (routeId: string) => void
+  routeOrigin?: RouteEndpointCoord | null
+  routeDestination?: RouteEndpointCoord | null
+  pickingEndpoint?: 'origin' | 'destination' | null
+  onPickRouteCoord?: (lat: number, lon: number) => void
   onSelectCoord: (lat: number, lon: number) => void
   onRefreshTarget?: () => void
   onMapStyleStatus: (status: 'openfreemap' | 'fallback') => void
@@ -219,6 +192,17 @@ export function BrisaMap({
   hotspots,
   drawerOpen,
   panelCollapsed,
+  pinnedPlaces,
+  onSavePinnedPlace,
+  onRemovePinnedPlace,
+  routeData = null,
+  isRoutingActive = false,
+  selectedRouteId = null,
+  onSelectRoute,
+  routeOrigin = null,
+  routeDestination = null,
+  pickingEndpoint = null,
+  onPickRouteCoord,
   onSelectCoord,
   onRefreshTarget,
   onMapStyleStatus,
@@ -226,12 +210,32 @@ export function BrisaMap({
   const containerRef = useRef<HTMLDivElement | null>(null)
   const mapRef = useRef<MapLibreMap | null>(null)
   const markersRef = useRef<Marker[]>([])
+  const stationMarkerElsRef = useRef<HTMLElement[]>([])
+  const routeMarkersRef = useRef<Marker[]>([])
+  const routingDimmed = Boolean(
+    isRoutingActive || (routeData != null && routeData.routes.length > 0),
+  )
+  const routingDimmedRef = useRef(routingDimmed)
+  routingDimmedRef.current = routingDimmed
   const styleReadyRef = useRef(false)
   const usedFallbackRef = useRef(false)
+  const prevTargetRef = useRef<{
+    lat: number
+    lon: number
+    zoom?: number
+    seq?: number
+  } | null>(null)
+  const prevRouteDataRef = useRef<RouteComparisonResponse | null>(null)
   const onSelectCoordRef = useRef(onSelectCoord)
   onSelectCoordRef.current = onSelectCoord
   const onStyleStatusRef = useRef(onMapStyleStatus)
   onStyleStatusRef.current = onMapStyleStatus
+  const pickingEndpointRef = useRef(pickingEndpoint)
+  pickingEndpointRef.current = pickingEndpoint
+  const onPickRouteCoordRef = useRef(onPickRouteCoord)
+  onPickRouteCoordRef.current = onPickRouteCoord
+  const onSelectRouteRef = useRef(onSelectRoute)
+  onSelectRouteRef.current = onSelectRoute
 
   const [selectedHotspot, setSelectedHotspot] = useState<HotspotItem | null>(
     null,
@@ -242,9 +246,6 @@ export function BrisaMap({
   } | null>(null)
   const [copiedBrief, setCopiedBrief] = useState(false)
 
-  const [pinnedPlaces, setPinnedPlaces] = useState<PinnedPlace[]>(() =>
-    loadPinnedPlaces(),
-  )
   const [pinFormOpen, setPinFormOpen] = useState(false)
   const [pinLabelInput, setPinLabelInput] = useState('')
   const pinInputRef = useRef<HTMLInputElement | null>(null)
@@ -373,6 +374,151 @@ export function BrisaMap({
           },
         })
       }
+
+      if (!map.getSource('route-lines')) {
+        map.addSource('route-lines', { type: 'geojson', data: EMPTY_FC })
+        map.addLayer({
+          id: 'route-lines-hit',
+          type: 'line',
+          source: 'route-lines',
+          layout: {
+            'line-cap': 'round',
+            'line-join': 'round',
+          },
+          paint: {
+            'line-color': 'rgba(0, 0, 0, 0)',
+            'line-width': 16,
+          },
+        })
+        map.addLayer({
+          id: 'route-lines-glow',
+          type: 'line',
+          source: 'route-lines',
+          layout: {
+            'line-cap': 'round',
+            'line-join': 'round',
+          },
+          paint: {
+            'line-color': [
+              'case',
+              ['boolean', ['get', 'is_cleanest'], false],
+              '#10b981',
+              '#f59e0b',
+            ],
+            'line-width': [
+              'case',
+              ['boolean', ['get', 'is_selected'], false],
+              11,
+              ['boolean', ['get', 'is_cleanest'], false],
+              9,
+              6,
+            ],
+            'line-blur': 5,
+            'line-opacity': [
+              'case',
+              ['boolean', ['get', 'is_cleanest'], false],
+              0.42,
+              ['boolean', ['get', 'is_selected'], false],
+              0.28,
+              0.08,
+            ],
+          },
+        })
+        map.addLayer({
+          id: 'route-lines-fastest',
+          type: 'line',
+          source: 'route-lines',
+          filter: ['!', ['boolean', ['get', 'is_cleanest'], false]],
+          layout: {
+            'line-cap': 'round',
+            'line-join': 'round',
+          },
+          paint: {
+            'line-color': [
+              'case',
+              ['boolean', ['get', 'is_fastest'], false],
+              '#f59e0b',
+              '#94a3b8',
+            ],
+            'line-width': [
+              'case',
+              ['boolean', ['get', 'is_selected'], false],
+              4.5,
+              3.0,
+            ],
+            'line-dasharray': [2.5, 2],
+            'line-opacity': [
+              'case',
+              ['boolean', ['get', 'is_selected'], false],
+              0.94,
+              0.74,
+            ],
+          },
+        })
+        map.addLayer({
+          id: 'route-lines-cleanest',
+          type: 'line',
+          source: 'route-lines',
+          filter: ['boolean', ['get', 'is_cleanest'], false],
+          layout: {
+            'line-cap': 'round',
+            'line-join': 'round',
+          },
+          paint: {
+            'line-color': [
+              'case',
+              ['boolean', ['get', 'is_selected'], false],
+              '#34d399',
+              '#2dd4bf',
+            ],
+            'line-width': [
+              'case',
+              ['boolean', ['get', 'is_selected'], false],
+              5.5,
+              4.2,
+            ],
+            'line-opacity': 0.98,
+          },
+        })
+      }
+
+      if (!map.getSource('route-sample-points')) {
+        map.addSource('route-sample-points', { type: 'geojson', data: EMPTY_FC })
+        map.addLayer({
+          id: 'route-sample-points-circle',
+          type: 'circle',
+          source: 'route-sample-points',
+          paint: {
+            'circle-radius': [
+              'case',
+              ['boolean', ['get', 'is_selected'], false],
+              5.2,
+              3.4,
+            ],
+            'circle-color': [
+              'step',
+              ['get', 'pm25'],
+              '#34d399',
+              30,
+              '#2dd4bf',
+              60,
+              '#fbbf24',
+              90,
+              '#fb923c',
+              120,
+              '#fb7185',
+            ],
+            'circle-stroke-color': '#09090b',
+            'circle-stroke-width': 1.5,
+            'circle-opacity': [
+              'case',
+              ['boolean', ['get', 'is_selected'], false],
+              0.98,
+              0.68,
+            ],
+          },
+        })
+      }
     }
 
     const switchToFallback = () => {
@@ -413,6 +559,15 @@ export function BrisaMap({
       }
     })
 
+    map.on('mouseenter', 'route-lines-hit', () => {
+      if (!pickingEndpointRef.current) {
+        map.getCanvas().style.cursor = 'pointer'
+      }
+    })
+    map.on('mouseleave', 'route-lines-hit', () => {
+      map.getCanvas().style.cursor = pickingEndpointRef.current ? 'crosshair' : ''
+    })
+
     map.on('click', (evt) => {
       const targetEl = evt.originalEvent.target as HTMLElement | null
       if (
@@ -421,14 +576,33 @@ export function BrisaMap({
       ) {
         return
       }
+      if (pickingEndpointRef.current && onPickRouteCoordRef.current) {
+        const wrapped = evt.lngLat.wrap()
+        setSelectedHotspot(null)
+        onPickRouteCoordRef.current(wrapped.lat, wrapped.lng)
+        return
+      }
+      if (map.getLayer('route-lines-hit')) {
+        const hits = map.queryRenderedFeatures(evt.point, {
+          layers: ['route-lines-hit'],
+        })
+        const hitRouteId = hits[0]?.properties?.id
+        if (typeof hitRouteId === 'string' && onSelectRouteRef.current) {
+          onSelectRouteRef.current(hitRouteId)
+          return
+        }
+      }
+      const wrapped = evt.lngLat.wrap()
       setSelectedHotspot(null)
-      onSelectCoordRef.current(evt.lngLat.lat, evt.lngLat.lng)
+      onSelectCoordRef.current(wrapped.lat, wrapped.lng)
     })
 
     return () => {
       window.clearTimeout(styleTimeout)
       for (const m of markersRef.current) m.remove()
       markersRef.current = []
+      for (const m of routeMarkersRef.current) m.remove()
+      routeMarkersRef.current = []
       map.remove()
       mapRef.current = null
       styleReadyRef.current = false
@@ -436,10 +610,24 @@ export function BrisaMap({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // Frame target cleanly inside the open map canvas (respecting left/right glass panels)
+  // Frame target cleanly on coordinate/pin jumps even if routeData is retained from a closed panel
   useEffect(() => {
     const map = mapRef.current
     if (!map) return
+    const prev = prevTargetRef.current
+    const targetChanged =
+      prev == null ||
+      prev.lat !== target.lat ||
+      prev.lon !== target.lon ||
+      prev.zoom !== target.zoom ||
+      prev.seq !== target.seq
+    prevTargetRef.current = {
+      lat: target.lat,
+      lon: target.lon,
+      zoom: target.zoom,
+      seq: target.seq,
+    }
+    if (!targetChanged && routeData && routeData.routes.length > 0) return
     map.flyTo({
       center: [target.lon, target.lat],
       zoom: target.zoom ?? Math.max(map.getZoom(), 10.6),
@@ -447,7 +635,15 @@ export function BrisaMap({
       duration: 850,
       essential: true,
     })
-  }, [target.lat, target.lon, target.zoom, drawerOpen, panelCollapsed])
+  }, [
+    target.lat,
+    target.lon,
+    target.zoom,
+    target.seq,
+    drawerOpen,
+    panelCollapsed,
+    routeData,
+  ])
 
   // Sync GeoJSON math layers + crisp HTML markers
   useEffect(() => {
@@ -603,13 +799,14 @@ export function BrisaMap({
       // 4. Rebuild interactive HTML markers
       for (const m of markersRef.current) m.remove()
       markersRef.current = []
+      stationMarkerElsRef.current = []
 
       // Target reticle marker (kept independent of loaded response coordinates)
       const targetEl = document.createElement('div')
       targetEl.className = 'relative pointer-events-none'
       targetEl.innerHTML = `
-        <div class="target-pulse absolute left-0 top-0 h-10 w-10 rounded-full border border-sky-400/75 bg-sky-400/15"></div>
-        <div class="absolute left-0 top-0 -translate-x-1/2 -translate-y-1/2 h-4 w-4 rounded-full border-2 border-white bg-sky-400 shadow-[0_0_20px_rgba(56,189,248,0.9)]"></div>
+        <div class="target-pulse absolute left-0 top-0 h-10 w-10 rounded-full border border-white/50 bg-white/10"></div>
+        <div class="absolute left-0 top-0 -translate-x-1/2 -translate-y-1/2 h-4 w-4 rounded-full border-2 border-[#09090b] bg-white shadow-sm"></div>
       `
       markersRef.current.push(
         new maplibregl.Marker({ element: targetEl, anchor: 'center' })
@@ -629,13 +826,17 @@ export function BrisaMap({
           60,
         )
         const el = document.createElement('div')
-        el.className = 'cursor-pointer select-none'
+        el.className = 'cursor-pointer select-none transition-opacity duration-200'
+        if (routingDimmedRef.current) {
+          el.style.opacity = '0.2'
+        }
+        stationMarkerElsRef.current.push(el)
         const sharePct = Math.round(s.weight_share * 100)
         el.innerHTML = `
-          <div class="flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium tabular-nums backdrop-blur-md shadow-[0_6px_20px_rgba(0,0,0,0.55)] transition-transform duration-150 hover:scale-105 ${
+          <div class="flex items-center gap-1.5 rounded-lg px-2 py-1 text-[11px] font-medium tabular-nums backdrop-blur-md transition-transform duration-150 hover:scale-105 ${
             upwind
-              ? 'bg-sky-950/90 border border-sky-400/65 text-sky-100'
-              : 'bg-slate-950/88 border border-white/20 text-slate-100'
+              ? 'bg-[#111113]/92 border border-sky-500/25 text-[#FAFAFA]'
+              : 'bg-[#111113]/92 border border-white/[0.08] text-[#FAFAFA]'
           }">
             ${
               upwind
@@ -643,10 +844,10 @@ export function BrisaMap({
                 : '<span class="h-2 w-2 rounded-full bg-teal-400"></span>'
             }
             <span class="font-semibold">${s.pm25_ug_m3.toFixed(1)}</span>
-            <span class="${upwind ? 'text-sky-200/80' : 'text-slate-300'}">${sharePct}% · ${s.distance_km.toFixed(1)}km</span>
+            <span class="${upwind ? 'text-sky-400' : 'text-[#71717A]'}">${sharePct}% · ${s.distance_km.toFixed(1)}km</span>
             ${
               upwind
-                ? '<span class="ml-0.5 rounded-full bg-sky-400/20 px-1.5 py-0.5 text-[9px] font-semibold tracking-wider text-sky-200 border border-sky-400/45">UPWIND</span>'
+                ? '<span class="ml-0.5 rounded-md bg-sky-500/10 px-1.5 py-0.5 text-[9px] font-semibold tracking-wider text-sky-400 border border-sky-500/20">UPWIND</span>'
                 : ''
             }
           </div>
@@ -654,8 +855,8 @@ export function BrisaMap({
         const popup = new maplibregl.Popup({ offset: 14, closeButton: false }).setHTML(`
           <div class="text-xs space-y-1 tabular-nums">
             <div class="font-semibold text-white">${escapeHtml(String(s.station_name ?? ''))}</div>
-            <div class="text-slate-200">PM2.5: <span class="font-semibold text-sky-300">${formatSafeNumber(s.pm25_ug_m3, 1)} µg/m³</span></div>
-            <div class="text-slate-300">Weight share: ${formatSafeNumber(Number(s.weight_share) * 100, 1)}% · ${formatSafeNumber(s.distance_km, 1)} km · ${formatSafeNumber(s.age_hours, 1)}h old</div>
+            <div class="text-zinc-200">PM2.5: <span class="font-semibold text-sky-300">${formatSafeNumber(s.pm25_ug_m3, 1)} µg/m³</span></div>
+            <div class="text-zinc-400">Weight share: ${formatSafeNumber(Number(s.weight_share) * 100, 1)}% · ${formatSafeNumber(s.distance_km, 1)} km · ${formatSafeNumber(s.age_hours, 1)}h old</div>
             ${upwind ? '<div class="text-sky-300 font-medium">Within ±60° upwind corridor (wind-boosted)</div>' : ''}
           </div>
         `)
@@ -681,7 +882,11 @@ export function BrisaMap({
       for (const s of rejectedItems) {
         if (s.lat == null || s.lon == null) continue
         const el = document.createElement('div')
-        el.className = 'cursor-pointer select-none'
+        el.className = 'cursor-pointer select-none transition-opacity duration-200'
+        if (routingDimmedRef.current) {
+          el.style.opacity = '0.18'
+        }
+        stationMarkerElsRef.current.push(el)
         const valText =
           s.pm25_ug_m3 != null
             ? `${s.pm25_ug_m3.toFixed(0)} µg/m³`
@@ -689,17 +894,17 @@ export function BrisaMap({
               ? `${s.age_hours.toFixed(1)}h`
               : 'Excluded'
         el.innerHTML = `
-          <div class="flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] tabular-nums bg-rose-950/88 border border-rose-400/50 text-rose-100 backdrop-blur-md shadow-[0_6px_20px_rgba(0,0,0,0.55)]">
+          <div class="flex items-center gap-1.5 rounded-lg px-2 py-1 text-[11px] tabular-nums bg-[#111113]/92 border border-rose-500/25 text-rose-400 backdrop-blur-md">
             ${ICON_BAN}
-            <span class="line-through decoration-rose-400 decoration-2 text-rose-200/90">${escapeHtml(valText)}</span>
-            <span class="text-[9px] uppercase tracking-wider text-rose-200 font-semibold">${s.kind === 'spike' ? 'SPIKE' : 'STALE'}</span>
+            <span class="line-through decoration-rose-400 decoration-2 text-rose-400/90">${escapeHtml(valText)}</span>
+            <span class="text-[9px] uppercase tracking-wider text-rose-400 font-semibold">${s.kind === 'spike' ? 'SPIKE' : 'STALE'}</span>
           </div>
         `
         const popup = new maplibregl.Popup({ offset: 14, closeButton: false }).setHTML(`
           <div class="text-xs space-y-1 tabular-nums">
             <div class="font-semibold text-rose-200 line-through">${escapeHtml(String(s.station_name ?? ''))}</div>
             <div class="text-rose-200">${s.kind === 'spike' ? 'Rejected: >3x median & +25 µg/m³' : 'Excluded: >6h stale or invalid'}</div>
-            <div class="text-slate-300">Distance: ${formatSafeNumber(s.distance_km, 1)} km</div>
+            <div class="text-zinc-400">Distance: ${formatSafeNumber(s.distance_km, 1)} km</div>
           </div>
         `)
         markersRef.current.push(
@@ -748,6 +953,23 @@ export function BrisaMap({
             .addTo(map),
         )
       }
+      // Apply current routing dim state to spider line layers once synced
+      const dim = routingDimmedRef.current
+      if (map.getLayer('station-lines-core')) {
+        map.setPaintProperty(
+          'station-lines-core',
+          'line-opacity',
+          dim
+            ? ['*', ['coalesce', ['get', 'line_opacity'], 0.82], 0.2]
+            : ['coalesce', ['get', 'line_opacity'], 0.82],
+        )
+      }
+      if (map.getLayer('station-lines-glow')) {
+        map.setPaintProperty('station-lines-glow', 'line-opacity', dim ? 0.14 : 1)
+      }
+      if (map.getLayer('excluded-lines-layer')) {
+        map.setPaintProperty('excluded-lines-layer', 'line-opacity', dim ? 0.16 : 1)
+      }
     }
 
     if (styleReadyRef.current) {
@@ -760,6 +982,185 @@ export function BrisaMap({
       }
     }
   }, [air, hotspots, target.lat, target.lon])
+
+  // Auto-dim station spider lines and non-essential labels while routing
+  useEffect(() => {
+    const map = mapRef.current
+    for (const el of stationMarkerElsRef.current) {
+      el.style.opacity = routingDimmed ? '0.2' : '1'
+    }
+    if (!map || !styleReadyRef.current) return
+
+    if (map.getLayer('station-lines-core')) {
+      map.setPaintProperty(
+        'station-lines-core',
+        'line-opacity',
+        routingDimmed
+          ? ['*', ['coalesce', ['get', 'line_opacity'], 0.82], 0.2]
+          : ['coalesce', ['get', 'line_opacity'], 0.82],
+      )
+    }
+    if (map.getLayer('station-lines-glow')) {
+      map.setPaintProperty(
+        'station-lines-glow',
+        'line-opacity',
+        routingDimmed ? 0.14 : 1,
+      )
+    }
+    if (map.getLayer('excluded-lines-layer')) {
+      map.setPaintProperty(
+        'excluded-lines-layer',
+        'line-opacity',
+        routingDimmed ? 0.16 : 1,
+      )
+    }
+  }, [routingDimmed])
+
+  // Update map cursor while picking Point A / Point B
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map) return
+    map.getCanvas().style.cursor = pickingEndpoint ? 'crosshair' : ''
+  }, [pickingEndpoint])
+
+  // Sync Clean-Air Route GeoJSON layers + A/B markers
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map) return
+
+    const buildEndpointMarker = (
+      letter: 'A' | 'B',
+      coord: RouteEndpointCoord,
+    ): Marker => {
+      const wrapper = document.createElement('div')
+      wrapper.className = 'pointer-events-none select-none'
+
+      const badge = document.createElement('div')
+      badge.className =
+        letter === 'A'
+          ? 'flex h-7 w-7 items-center justify-center rounded-full border-2 border-white bg-emerald-500 text-xs font-bold text-zinc-950 shadow-sm'
+          : 'flex h-7 w-7 items-center justify-center rounded-full border-2 border-white bg-amber-400 text-xs font-bold text-zinc-950 shadow-sm'
+      badge.textContent = letter
+      wrapper.appendChild(badge)
+
+      if (coord.label) {
+        const tag = document.createElement('div')
+        tag.className =
+          'mt-1 rounded-md border border-white/[0.08] bg-[#111113]/92 px-2 py-0.5 text-[10px] font-medium text-[#FAFAFA] whitespace-nowrap'
+        tag.textContent = coord.label
+        wrapper.appendChild(tag)
+        wrapper.className = 'pointer-events-none select-none flex flex-col items-center'
+      }
+
+      return new maplibregl.Marker({ element: wrapper, anchor: 'center' })
+        .setLngLat([coord.lon, coord.lat])
+        .addTo(map)
+    }
+
+    const syncRoutes = () => {
+      const linesSource = map.getSource('route-lines') as GeoJSONSource | undefined
+      const ptsSource = map.getSource('route-sample-points') as
+        | GeoJSONSource
+        | undefined
+
+      if (linesSource) {
+        if (routeData && routeData.routes.length > 0) {
+          // Order non-cleanest routes first so Cleanest Route renders crisp on top
+          const ordered = [...routeData.routes].sort((a, b) =>
+            a.is_cleanest === b.is_cleanest ? 0 : a.is_cleanest ? 1 : -1,
+          )
+          linesSource.setData({
+            type: 'FeatureCollection',
+            features: ordered.map((r) => ({
+              type: 'Feature',
+              properties: {
+                id: r.id,
+                is_cleanest: r.is_cleanest,
+                is_fastest: r.is_fastest,
+                is_selected: r.id === selectedRouteId,
+              },
+              geometry: r.geometry,
+            })),
+          })
+        } else {
+          linesSource.setData(EMPTY_FC)
+        }
+      }
+
+      if (ptsSource) {
+        if (routeData && routeData.routes.length > 0) {
+          const pointFeatures: GeoJSON.Feature<GeoJSON.Point>[] = []
+          for (const r of routeData.routes) {
+            const isSelected = r.id === selectedRouteId
+            for (const sp of r.sampled_points) {
+              pointFeatures.push({
+                type: 'Feature',
+                properties: {
+                  route_id: r.id,
+                  pm25: sp.pm25_ug_m3,
+                  is_selected: isSelected,
+                },
+                geometry: {
+                  type: 'Point',
+                  coordinates: [sp.lon, sp.lat],
+                },
+              })
+            }
+          }
+          ptsSource.setData({
+            type: 'FeatureCollection',
+            features: pointFeatures,
+          })
+        } else {
+          ptsSource.setData(EMPTY_FC)
+        }
+      }
+
+      for (const m of routeMarkersRef.current) m.remove()
+      routeMarkersRef.current = []
+      if (routeOrigin) {
+        routeMarkersRef.current.push(buildEndpointMarker('A', routeOrigin))
+      }
+      if (routeDestination) {
+        routeMarkersRef.current.push(buildEndpointMarker('B', routeDestination))
+      }
+    }
+
+    if (styleReadyRef.current) {
+      syncRoutes()
+    } else {
+      const onceLoaded = () => syncRoutes()
+      map.once('style.load', onceLoaded)
+      return () => {
+        map.off('style.load', onceLoaded)
+      }
+    }
+  }, [routeData, selectedRouteId, routeOrigin, routeDestination])
+
+  // Fit map bounds around active corridor routes when new route comparison arrives
+  useEffect(() => {
+    const map = mapRef.current
+    const prevRouteData = prevRouteDataRef.current
+    prevRouteDataRef.current = routeData
+    if (!map || !routeData || routeData.routes.length === 0) return
+    if (routeData === prevRouteData) return
+
+    const bounds = new maplibregl.LngLatBounds()
+    let hasPoint = false
+    for (const r of routeData.routes) {
+      for (const coord of r.geometry.coordinates) {
+        bounds.extend([coord[0], coord[1]])
+        hasPoint = true
+      }
+    }
+    if (!hasPoint) return
+
+    map.fitBounds(bounds, {
+      padding: computeCameraPadding(drawerOpen, panelCollapsed),
+      maxZoom: 15.2,
+      duration: 750,
+    })
+  }, [routeData, drawerOpen, panelCollapsed])
 
   // Dismiss hotspot popover when queried target changes
   useEffect(() => {
@@ -874,25 +1275,13 @@ export function BrisaMap({
     if (!label || pinnedPlaces.length >= MAX_PINNED_PLACES || isTargetPinned) {
       return
     }
-    const next: PinnedPlace[] = [
-      ...pinnedPlaces,
-      {
-        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-        label,
-        lat: Number(target.lat.toFixed(4)),
-        lon: Number(target.lon.toFixed(4)),
-      },
-    ]
-    setPinnedPlaces(next)
-    savePinnedPlaces(next)
+    onSavePinnedPlace(label)
     setPinLabelInput('')
     setPinFormOpen(false)
   }
 
   const handleUnpin = (id: string) => {
-    const next = pinnedPlaces.filter((p) => p.id !== id)
-    setPinnedPlaces(next)
-    savePinnedPlaces(next)
+    onRemovePinnedPlace(id)
   }
 
   const handleJumpPinned = (place: PinnedPlace) => {
@@ -931,7 +1320,7 @@ export function BrisaMap({
     <>
       <div
         ref={containerRef}
-        className="fixed inset-0 h-full w-full bg-[#060a12]"
+        className="fixed inset-0 h-full w-full bg-[#09090b]"
         aria-label={`${BRAND.name} interactive air quality map`}
       />
 
@@ -941,15 +1330,15 @@ export function BrisaMap({
           role="dialog"
           aria-label="FIRMS hotspot upwind attribution brief"
           style={clampedPopoverStyle}
-          className="glass-panel pointer-events-auto fixed z-20 w-[304px] rounded-2xl p-3.5 text-slate-100"
+          className="glass-panel pointer-events-auto fixed z-20 w-[304px] rounded-xl p-3.5 text-[#FAFAFA]"
         >
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
-              <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-200">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-400">
                 <Flame aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
                 <span className="truncate">NASA FIRMS Hotspot</span>
               </div>
-              <div className="mt-0.5 tabular-nums text-[11px] text-slate-300">
+              <div className="mt-0.5 tabular-nums text-[11px] text-[#71717A]">
                 {selectedHotspot.satellite ?? 'VIIRS'}
                 {selectedHotspot.acq_date
                   ? ` · ${selectedHotspot.acq_date}`
@@ -971,40 +1360,40 @@ export function BrisaMap({
 
           <div className="mt-2.5 grid grid-cols-2 gap-2 border-y border-white/[0.08] py-2.5 text-xs tabular-nums">
             <div>
-              <div className="text-[10px] uppercase tracking-wider text-slate-400">
+              <div className="text-[11px] uppercase tracking-wider text-[#71717A]">
                 Distance
               </div>
-              <div className="mt-0.5 font-semibold text-white">
+              <div className="mt-0.5 font-semibold text-[#FAFAFA]">
                 {selectedHotspot.distance_km.toFixed(1)} km
               </div>
             </div>
             <div>
-              <div className="text-[10px] uppercase tracking-wider text-slate-400">
+              <div className="text-[11px] uppercase tracking-wider text-[#71717A]">
                 Bearing
               </div>
-              <div className="mt-0.5 inline-flex items-center gap-1 font-semibold text-white">
+              <div className="mt-0.5 inline-flex items-center gap-1 font-semibold text-[#FAFAFA]">
                 <Compass
                   aria-hidden="true"
-                  className="h-3 w-3 text-sky-300"
+                  className="h-3 w-3 text-[#A1A1AA]"
                 />
                 {Math.round(selectedHotspot.bearing_from_target_deg)}°{' '}
                 {compassLabel(selectedHotspot.bearing_from_target_deg)}
               </div>
             </div>
             <div>
-              <div className="text-[10px] uppercase tracking-wider text-slate-400">
+              <div className="text-[11px] uppercase tracking-wider text-[#71717A]">
                 Live Wind
               </div>
-              <div className="mt-0.5 inline-flex items-center gap-1 text-slate-200">
-                <Wind aria-hidden="true" className="h-3 w-3 text-sky-400" />
+              <div className="mt-0.5 inline-flex items-center gap-1 text-[#FAFAFA]">
+                <Wind aria-hidden="true" className="h-3 w-3 text-[#A1A1AA]" />
                 {windSpeedMs != null ? `${windSpeedMs.toFixed(1)} m/s` : '--'}
               </div>
             </div>
             <div>
-              <div className="text-[10px] uppercase tracking-wider text-slate-400">
+              <div className="text-[11px] uppercase tracking-wider text-[#71717A]">
                 Radiative Power
               </div>
-              <div className="mt-0.5 text-slate-200">
+              <div className="mt-0.5 text-[#FAFAFA]">
                 {selectedHotspot.frp != null
                   ? `${selectedHotspot.frp.toFixed(1)} MW`
                   : '-- MW'}
@@ -1014,12 +1403,12 @@ export function BrisaMap({
 
           <div className="mt-2.5 flex items-center justify-between gap-2">
             <span
-              className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[10px] font-medium ${
+              className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[10px] font-medium ${
                 windFromDeg == null
-                  ? 'border-white/[0.12] bg-white/[0.05] text-slate-300'
+                  ? 'border-white/[0.08] bg-[#18181B] text-[#A1A1AA]'
                   : selectedHotspotUpwind
-                    ? 'border-rose-400/45 bg-rose-500/16 text-rose-200'
-                    : 'border-white/[0.12] bg-white/[0.05] text-slate-300'
+                    ? 'border-rose-500/20 bg-rose-500/10 text-rose-400'
+                    : 'border-white/[0.08] bg-[#18181B] text-[#A1A1AA]'
               }`}
             >
               {windFromDeg == null
@@ -1033,7 +1422,7 @@ export function BrisaMap({
           <button
             type="button"
             onClick={() => void handleCopyAttributionBrief()}
-            className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-full border border-sky-400/40 bg-sky-500/20 px-3 py-1.5 text-xs font-medium text-sky-100 transition-colors hover:bg-sky-500/30"
+            className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#18181B] px-3 py-1.5 text-xs font-medium text-[#FAFAFA] transition-colors hover:bg-white/[0.06]"
           >
             {copiedBrief ? (
               <>
@@ -1063,7 +1452,7 @@ export function BrisaMap({
               evt.preventDefault()
               handleSavePin()
             }}
-            className="glass-pill pointer-events-auto flex flex-wrap items-center gap-1.5 rounded-2xl px-3 py-2 text-xs text-slate-100"
+            className="glass-pill pointer-events-auto flex flex-wrap items-center gap-1.5 rounded-xl px-3 py-2 text-xs text-[#FAFAFA]"
           >
             <input
               ref={pinInputRef}
@@ -1073,7 +1462,7 @@ export function BrisaMap({
               onChange={(evt) => setPinLabelInput(evt.target.value)}
               placeholder="Label (e.g. Home)"
               aria-label="Pinned place label"
-              className="w-32 rounded-full border border-white/[0.14] bg-slate-950/80 px-2.5 py-1 text-xs text-white placeholder:text-slate-400 focus:border-sky-400/60 focus:outline-none"
+              className="w-32 rounded-lg border border-white/[0.08] bg-[#18181B] px-2.5 py-1 text-xs text-[#FAFAFA] placeholder:text-[#71717A] focus:border-white/[0.14] focus:outline-none"
             />
             <div className="flex items-center gap-1">
               {QUICK_PIN_LABELS.map((preset) => (
@@ -1081,7 +1470,7 @@ export function BrisaMap({
                   key={preset}
                   type="button"
                   onClick={() => handleSavePin(preset)}
-                  className="rounded-full border border-white/[0.1] bg-white/[0.05] px-2 py-0.5 text-[11px] text-slate-200 transition-colors hover:bg-white/[0.14] hover:text-white"
+                  className="rounded-lg border border-white/[0.08] bg-[#18181B] px-2 py-0.5 text-[11px] text-[#A1A1AA] transition-colors hover:bg-white/[0.06] hover:text-[#FAFAFA]"
                 >
                   {preset}
                 </button>
@@ -1090,7 +1479,7 @@ export function BrisaMap({
             <button
               type="submit"
               disabled={!pinLabelInput.trim()}
-              className="rounded-full border border-sky-400/45 bg-sky-500/25 px-2.5 py-1 text-[11px] font-medium text-sky-100 transition-colors hover:bg-sky-500/35 disabled:opacity-40"
+              className="rounded-lg border border-white/[0.14] bg-white/[0.08] px-2.5 py-1 text-[11px] font-medium text-[#FAFAFA] transition-colors hover:bg-white/[0.12] disabled:opacity-40"
             >
               Save
             </button>
@@ -1107,10 +1496,10 @@ export function BrisaMap({
 
         <nav
           aria-label="Pinned places"
-          className="glass-pill pointer-events-auto flex max-w-full flex-wrap items-center gap-1.5 rounded-full px-3 py-1.5 text-xs text-slate-100"
+          className="glass-pill pointer-events-auto flex max-w-full flex-wrap items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs text-[#FAFAFA]"
         >
-          <span className="inline-flex items-center gap-1 pr-1 text-[10px] font-semibold uppercase tracking-[0.11em] text-slate-300">
-            <Bookmark aria-hidden="true" className="h-3 w-3 text-sky-400" />
+          <span className="inline-flex items-center gap-1 pr-1 text-[11px] font-semibold uppercase tracking-[0.08em] text-[#71717A]">
+            <Bookmark aria-hidden="true" className="h-3 w-3 text-[#71717A]" />
             <span className="hidden sm:inline">Pinned</span>
           </span>
 
@@ -1121,10 +1510,10 @@ export function BrisaMap({
             return (
               <div
                 key={place.id}
-                className={`inline-flex items-center rounded-full border transition-colors ${
+                className={`inline-flex items-center rounded-lg border transition-colors ${
                   active
-                    ? 'border-sky-400/50 bg-sky-500/22 text-sky-100'
-                    : 'border-white/[0.12] bg-white/[0.04] text-slate-200'
+                    ? 'border-white/[0.14] bg-white/[0.08] text-[#FAFAFA]'
+                    : 'border-white/[0.08] bg-[#18181B] text-[#A1A1AA]'
                 }`}
               >
                 <button
@@ -1132,9 +1521,9 @@ export function BrisaMap({
                   onClick={() => handleJumpPinned(place)}
                   aria-pressed={active}
                   aria-label={`Jump to pinned place ${place.label} (${place.lat.toFixed(4)}, ${place.lon.toFixed(4)})`}
-                  className="inline-flex items-center gap-1 rounded-l-full py-0.5 pl-2.5 pr-1.5 text-[11px] font-medium hover:text-white"
+                  className="inline-flex items-center gap-1 rounded-l-lg py-0.5 pl-2 pr-1.5 text-[11px] font-medium hover:text-[#FAFAFA]"
                 >
-                  <MapPin aria-hidden="true" className="h-3 w-3 text-sky-300" />
+                  <MapPin aria-hidden="true" className="h-3 w-3 text-[#A1A1AA]" />
                   <span>{place.label}</span>
                 </button>
                 <button
@@ -1142,7 +1531,7 @@ export function BrisaMap({
                   onClick={() => handleUnpin(place.id)}
                   aria-label={`Unpin ${place.label}`}
                   title={`Unpin ${place.label}`}
-                  className="inline-flex h-5 w-5 items-center justify-center rounded-r-full pr-0.5 text-slate-400 transition-colors hover:text-rose-300"
+                  className="inline-flex h-5 w-5 items-center justify-center rounded-r-lg pr-0.5 text-[#71717A] transition-colors hover:text-rose-400"
                 >
                   <X aria-hidden="true" className="h-3 w-3" />
                 </button>
@@ -1151,7 +1540,7 @@ export function BrisaMap({
           })}
 
           {pinnedPlaces.length === 0 && !pinFormOpen && (
-            <span className="px-1 text-[11px] text-slate-400">
+            <span className="px-1 text-[11px] text-[#71717A]">
               No places pinned
             </span>
           )}
@@ -1172,9 +1561,9 @@ export function BrisaMap({
                   ? 'Current coordinate is already pinned'
                   : 'Pin current coordinate'
             }
-            className="inline-flex items-center gap-1 rounded-full border border-white/[0.12] bg-white/[0.06] px-2.5 py-0.5 text-[11px] font-medium text-slate-100 transition-colors hover:bg-white/[0.14] disabled:cursor-not-allowed disabled:opacity-45"
+            className="inline-flex items-center gap-1 rounded-lg border border-white/[0.08] bg-[#18181B] px-2.5 py-0.5 text-[11px] font-medium text-[#A1A1AA] transition-colors hover:bg-white/[0.06] hover:text-[#FAFAFA] disabled:cursor-not-allowed disabled:opacity-45"
           >
-            <Plus aria-hidden="true" className="h-3 w-3 text-sky-300" />
+            <Plus aria-hidden="true" className="h-3 w-3 text-[#A1A1AA]" />
             <span>
               {isTargetPinned
                 ? 'Pinned'

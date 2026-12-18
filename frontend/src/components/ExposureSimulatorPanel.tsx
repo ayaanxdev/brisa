@@ -63,27 +63,27 @@ function getTierStyle(tier: ExposureTier): {
     case 'Minimal':
       return {
         accent: '#34d399',
-        badgeClass: 'border-emerald-400/35 bg-emerald-400/14 text-emerald-200',
+        badgeClass: 'border-emerald-500/20 bg-emerald-500/10 text-emerald-400',
       }
     case 'Moderate':
       return {
         accent: '#2dd4bf',
-        badgeClass: 'border-teal-400/35 bg-teal-400/14 text-teal-200',
+        badgeClass: 'border-teal-500/20 bg-teal-500/10 text-teal-400',
       }
     case 'Elevated':
       return {
         accent: '#fbbf24',
-        badgeClass: 'border-amber-400/35 bg-amber-400/14 text-amber-200',
+        badgeClass: 'border-amber-500/20 bg-amber-500/10 text-amber-400',
       }
     case 'High':
       return {
         accent: '#fb923c',
-        badgeClass: 'border-orange-400/35 bg-orange-400/14 text-orange-200',
+        badgeClass: 'border-orange-500/20 bg-orange-500/10 text-orange-400',
       }
     case 'Severe':
       return {
         accent: '#fb7185',
-        badgeClass: 'border-rose-400/40 bg-rose-500/16 text-rose-200',
+        badgeClass: 'border-rose-500/20 bg-rose-500/10 text-rose-400',
       }
   }
 }
@@ -525,28 +525,28 @@ export function ExposureSimulatorPanel({
   return (
     <section
       aria-label="Physical haze and lung-dose simulator"
-      className="glass-panel brisa-scroll pointer-events-auto flex max-h-full w-[min(calc(100vw-2rem),430px)] flex-col overflow-y-auto rounded-3xl text-slate-100"
+      className="glass-panel brisa-scroll pointer-events-auto flex max-h-full w-[min(calc(100vw-2rem),430px)] flex-col overflow-y-auto rounded-xl text-[#FAFAFA]"
     >
       {/* Header */}
       <div className="flex shrink-0 items-center justify-between gap-3 border-b border-white/[0.08] px-5 py-3.5">
         <div className="flex min-w-0 items-center gap-2.5">
           <SlidersHorizontal
             aria-hidden="true"
-            className="h-4 w-4 shrink-0 text-sky-400"
+            className="h-4 w-4 shrink-0 text-[#A1A1AA]"
           />
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-xs font-semibold uppercase tracking-[0.11em] text-slate-100">
+              <h2 className="text-xs font-semibold uppercase tracking-[0.11em] text-[#FAFAFA]">
                 Exposure &amp; Haze Lab
               </h2>
               {isSampleFallback && (
-                <span className="rounded-full border border-amber-400/40 bg-amber-400/14 px-2 py-0.5 text-[10px] font-medium text-amber-200">
+                <span className="rounded-md border border-amber-500/20 bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-400">
                   {sampleLabel ?? 'Sample Fallback'}
                 </span>
               )}
             </div>
             {locationLabel && (
-              <p className="mt-0.5 truncate tabular-nums text-[11px] text-slate-300/80">
+              <p className="mt-0.5 truncate tabular-nums text-[11px] text-[#71717A]">
                 {locationLabel}
               </p>
             )}
@@ -566,7 +566,7 @@ export function ExposureSimulatorPanel({
       <div className="space-y-3 border-b border-white/[0.08] px-5 py-4">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5">
-            <Eye aria-hidden="true" className="h-3.5 w-3.5 text-sky-400" />
+            <Eye aria-hidden="true" className="h-3.5 w-3.5 text-[#A1A1AA]" />
             <span className="brisa-section-label">Mie Optical Visibility</span>
           </div>
 
@@ -582,8 +582,8 @@ export function ExposureSimulatorPanel({
               onClick={() => setCompareCleanAir(false)}
               className={`brisa-segmented-btn px-2.5 py-1 ${
                 !compareCleanAir
-                  ? 'border-sky-400/45 bg-sky-500/24 text-sky-100'
-                  : 'text-slate-300 hover:text-white'
+                  ? 'border-white/[0.14] bg-white/[0.08] text-[#FAFAFA]'
+                  : 'text-[#A1A1AA] hover:bg-white/[0.06] hover:text-[#FAFAFA]'
               }`}
             >
               {isSampleFallback ? 'Sample' : 'Live'}
@@ -595,8 +595,8 @@ export function ExposureSimulatorPanel({
               onClick={() => setCompareCleanAir(true)}
               className={`brisa-segmented-btn px-2.5 py-1 ${
                 compareCleanAir
-                  ? 'border-emerald-400/45 bg-emerald-500/22 text-emerald-100'
-                  : 'text-slate-300 hover:text-white'
+                  ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-400'
+                  : 'text-[#A1A1AA] hover:bg-white/[0.06] hover:text-[#FAFAFA]'
               }`}
             >
               Clean Air
@@ -604,7 +604,7 @@ export function ExposureSimulatorPanel({
           </div>
         </div>
 
-        <div className="relative overflow-hidden rounded-2xl border border-white/[0.1]">
+        <div className="relative overflow-hidden rounded-lg border border-white/[0.08]">
           <HazeCanvasPreview
             extinctionPerKm={visibility.extinctionPerKm}
             pm25Used={visibility.pm25Used}
@@ -614,15 +614,15 @@ export function ExposureSimulatorPanel({
           {/* Contrast scrim for bottom atmospheric metrics */}
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-slate-950/85 via-slate-950/40 to-transparent"
+            className="pointer-events-none absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-[#111113]/90 via-[#111113]/40 to-transparent"
           />
 
           {/* Top overlay readout */}
           <div className="pointer-events-none absolute inset-x-3 top-2.5 flex items-center justify-between gap-2 text-[11px]">
-            <span className="rounded-full border border-white/12 bg-slate-950/75 px-2.5 py-0.5 font-medium text-slate-100 backdrop-blur-md">
+            <span className="rounded-md border border-white/[0.08] bg-[#111113]/90 px-2 py-0.5 font-medium text-[#FAFAFA]">
               {visibility.visibilityCategory}
             </span>
-            <span className="rounded-full border border-white/12 bg-slate-950/75 px-2.5 py-0.5 tabular-nums text-slate-100 backdrop-blur-md">
+            <span className="rounded-md border border-white/[0.08] bg-[#111113]/90 px-2 py-0.5 tabular-nums text-[#FAFAFA]">
               {visibility.isClearAirBaseline
                 ? `Baseline ${CLEAR_AIR_BASELINE_PM25.toFixed(0)} µg/m³`
                 : `${visibility.pm25Used.toFixed(1)} µg/m³`}
@@ -630,20 +630,20 @@ export function ExposureSimulatorPanel({
           </div>
 
           {/* Bottom atmospheric metrics strip */}
-          <div className="pointer-events-none absolute inset-x-3 bottom-2.5 flex items-end justify-between gap-3 text-white">
+          <div className="pointer-events-none absolute inset-x-3 bottom-2.5 flex items-end justify-between gap-3 text-[#FAFAFA]">
             <div>
-              <div className="text-[10px] font-medium uppercase tracking-wider text-slate-200/90">
+              <div className="text-[11px] font-medium uppercase tracking-wider text-[#A1A1AA]">
                 Visual Range
               </div>
               <div className="text-xl font-light tracking-tight leading-tight tabular-nums">
                 {visibility.visualRangeKm >= 100
                   ? `${Math.round(visibility.visualRangeKm)}`
                   : visibility.visualRangeKm.toFixed(1)}{' '}
-                <span className="text-xs text-slate-200">km</span>
+                <span className="text-xs text-[#A1A1AA]">km</span>
               </div>
             </div>
 
-            <div className="text-right tabular-nums text-[11px] leading-snug text-slate-200">
+            <div className="text-right tabular-nums text-[11px] leading-snug text-[#A1A1AA]">
               <div>b_ext {visibility.extinctionPerKm.toFixed(3)} km⁻¹</div>
               <div>
                 {(visibility.contrastAttenuationFactor * 100).toFixed(0)}%
@@ -660,14 +660,14 @@ export function ExposureSimulatorPanel({
           <div className="flex items-center gap-1.5">
             <Activity
               aria-hidden="true"
-              className="h-3.5 w-3.5 text-sky-400"
+              className="h-3.5 w-3.5 text-[#A1A1AA]"
             />
             <span className="brisa-section-label">Inhaled Lung Dose</span>
           </div>
           <span
-            className={`rounded-full border px-2.5 py-0.5 text-[10px] font-medium ${
+            className={`rounded-md border px-2 py-0.5 text-[10px] font-medium ${
               lungDose.isClearAirBaseline
-                ? 'border-white/[0.14] bg-white/[0.06] text-slate-200'
+                ? 'border-white/[0.08] bg-[#18181B] text-[#A1A1AA]'
                 : tierStyle.badgeClass
             }`}
           >
@@ -689,22 +689,22 @@ export function ExposureSimulatorPanel({
                   ? lungDose.inhaledPm25Ug.toFixed(1)
                   : Math.round(lungDose.inhaledPm25Ug)}
               </span>
-              <span className="text-xs text-slate-300">µg inhaled</span>
+              <span className="text-xs text-[#71717A]">µg inhaled</span>
             </div>
-            <div className="mt-1 text-[11px] tabular-nums text-slate-300">
+            <div className="mt-1 text-[11px] tabular-nums text-[#71717A]">
               {lungDose.retainedLungDoseUg.toFixed(1)} µg retained in alveoli
             </div>
           </div>
 
           <div
             className="text-right tabular-nums"
-            title="Modeled reference derived from WHO 24h PM2.5 guideline (15 µg/m³) × 20 m³/day adult respiratory volume = 300 µg/day"
+            title="Modeled 24h Reference (300 µg; WHO 15 µg/m³ × assumed 20 m³/day)"
           >
-            <div className="text-base font-semibold text-white">
+            <div className="text-base font-semibold text-[#FAFAFA]">
               {lungDose.whoDailyBudgetPct.toFixed(0)}%
             </div>
-            <div className="text-[11px] text-slate-300/85">
-              of 300 µg ref (20 m³/d)
+            <div className="text-[11px] text-[#71717A]">
+              of Modeled 24h Ref (300 µg)
             </div>
           </div>
         </div>
@@ -712,8 +712,8 @@ export function ExposureSimulatorPanel({
         {/* Activity & Mask segmented pills */}
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div className="space-y-1.5">
-            <div className="flex items-center gap-1 text-[11px] font-medium uppercase tracking-wider text-slate-300">
-              <Wind aria-hidden="true" className="h-3 w-3 text-slate-300" />
+            <div className="flex items-center gap-1 text-[11px] font-medium uppercase tracking-wider text-[#71717A]">
+              <Wind aria-hidden="true" className="h-3 w-3 text-[#71717A]" />
               <span>Activity</span>
             </div>
             <div
@@ -732,8 +732,8 @@ export function ExposureSimulatorPanel({
                     onClick={() => setActivity(opt.id)}
                     className={`brisa-segmented-btn px-1.5 py-1.5 text-[11px] leading-tight ${
                       active
-                        ? 'border-sky-400/45 bg-sky-500/24 text-sky-100'
-                        : 'text-slate-300 hover:text-white'
+                        ? 'border-white/[0.14] bg-white/[0.08] text-[#FAFAFA]'
+                        : 'text-[#A1A1AA] hover:bg-white/[0.06] hover:text-[#FAFAFA]'
                     }`}
                   >
                     {opt.label}
@@ -744,8 +744,8 @@ export function ExposureSimulatorPanel({
           </div>
 
           <div className="space-y-1.5">
-            <div className="flex items-center gap-1 text-[11px] font-medium uppercase tracking-wider text-slate-300">
-              <Shield aria-hidden="true" className="h-3 w-3 text-slate-300" />
+            <div className="flex items-center gap-1 text-[11px] font-medium uppercase tracking-wider text-[#71717A]">
+              <Shield aria-hidden="true" className="h-3 w-3 text-[#71717A]" />
               <span>Mask</span>
             </div>
             <div
@@ -764,8 +764,8 @@ export function ExposureSimulatorPanel({
                     onClick={() => setMask(opt.id)}
                     className={`brisa-segmented-btn px-1.5 py-1.5 text-[11px] leading-tight ${
                       active
-                        ? 'border-sky-400/45 bg-sky-500/24 text-sky-100'
-                        : 'text-slate-300 hover:text-white'
+                        ? 'border-white/[0.14] bg-white/[0.08] text-[#FAFAFA]'
+                        : 'text-[#A1A1AA] hover:bg-white/[0.06] hover:text-[#FAFAFA]'
                     }`}
                   >
                     {opt.label}
@@ -779,13 +779,13 @@ export function ExposureSimulatorPanel({
         {/* Duration Slider */}
         <div className="space-y-1.5 pt-0.5">
           <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums">
-            <span className="text-slate-300">
+            <span className="text-[#A1A1AA]">
               Exposure Duration:{' '}
-              <span className="font-semibold text-white">
+              <span className="font-semibold text-[#FAFAFA]">
                 {formatDurationMinutes(durationMin)}
               </span>
             </span>
-            <span className="text-[11px] text-slate-300/85">
+            <span className="text-[11px] text-[#71717A]">
               {lungDose.minuteVentilationLMin.toFixed(1)} L/min ·{' '}
               {Math.round(lungDose.totalAirVolumeL).toLocaleString()} L
             </span>
@@ -800,7 +800,7 @@ export function ExposureSimulatorPanel({
             aria-label="Exposure duration in minutes"
             className="brisa-slider w-full"
           />
-          <div className="flex justify-between text-[10px] tabular-nums text-slate-300/80">
+          <div className="flex justify-between text-[11px] tabular-nums text-[#71717A]">
             <span>15m</span>
             <span>1h</span>
             <span>2h</span>
@@ -814,12 +814,12 @@ export function ExposureSimulatorPanel({
       <div className="space-y-3 px-5 py-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1.5">
-            <Home aria-hidden="true" className="h-3.5 w-3.5 text-sky-400" />
+            <Home aria-hidden="true" className="h-3.5 w-3.5 text-[#A1A1AA]" />
             <span className="brisa-section-label">Indoor 4h Decay</span>
           </div>
-          <span className="tabular-nums text-[11px] text-slate-300">
+          <span className="tabular-nums text-[11px] text-[#71717A]">
             {indoorDecay.isClearAirBaseline ? (
-              <span className="text-slate-300">
+              <span className="text-[#71717A]">
                 Assumed {CLEAR_AIR_BASELINE_PM25} µg/m³ outdoor baseline
               </span>
             ) : indoorDecay.minutesToSafeThreshold === 0 ? (
@@ -842,7 +842,7 @@ export function ExposureSimulatorPanel({
         {/* Windows & Purifier controls */}
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div className="space-y-1.5">
-            <div className="text-[11px] font-medium uppercase tracking-wider text-slate-300">
+            <div className="text-[11px] font-medium uppercase tracking-wider text-[#71717A]">
               Windows
             </div>
             <div
@@ -861,8 +861,8 @@ export function ExposureSimulatorPanel({
                     onClick={() => setWindowState(opt.id)}
                     className={`brisa-segmented-btn px-2 py-1.5 text-[11px] leading-tight ${
                       active
-                        ? 'border-sky-400/45 bg-sky-500/24 text-sky-100'
-                        : 'text-slate-300 hover:text-white'
+                        ? 'border-white/[0.14] bg-white/[0.08] text-[#FAFAFA]'
+                        : 'text-[#A1A1AA] hover:bg-white/[0.06] hover:text-[#FAFAFA]'
                     }`}
                   >
                     {opt.label}
@@ -873,7 +873,7 @@ export function ExposureSimulatorPanel({
           </div>
 
           <div className="space-y-1.5">
-            <div className="text-[11px] font-medium uppercase tracking-wider text-slate-300">
+            <div className="text-[11px] font-medium uppercase tracking-wider text-[#71717A]">
               Purifier CADR
             </div>
             <div
@@ -892,8 +892,8 @@ export function ExposureSimulatorPanel({
                     onClick={() => setPurifierMode(opt.id)}
                     className={`brisa-segmented-btn px-1.5 py-1.5 text-[11px] leading-tight ${
                       active
-                        ? 'border-sky-400/45 bg-sky-500/24 text-sky-100'
-                        : 'text-slate-300 hover:text-white'
+                        ? 'border-white/[0.14] bg-white/[0.08] text-[#FAFAFA]'
+                        : 'text-[#A1A1AA] hover:bg-white/[0.06] hover:text-[#FAFAFA]'
                     }`}
                   >
                     {opt.label}
@@ -999,7 +999,7 @@ export function ExposureSimulatorPanel({
                   cy={safeY}
                   r="3.5"
                   fill="#34d399"
-                  stroke="#06090f"
+                  stroke="#09090b"
                   strokeWidth="1.5"
                 />
               </g>
@@ -1021,7 +1021,7 @@ export function ExposureSimulatorPanel({
                   cy={yForVal(hoveredPoint.indoorPm25)}
                   r="3.5"
                   fill={curveColor}
-                  stroke="#0f172a"
+                  stroke="#09090b"
                   strokeWidth="1.5"
                 />
               </g>
@@ -1034,7 +1034,7 @@ export function ExposureSimulatorPanel({
                 x={xForMin(m)}
                 y={svgH - 4}
                 textAnchor={m === 0 ? 'start' : m === 240 ? 'end' : 'middle'}
-                fill="#cbd5e1"
+                fill="#71717A"
                 fontSize="10"
               >
                 {m / 60}h
@@ -1043,7 +1043,7 @@ export function ExposureSimulatorPanel({
           </svg>
 
           {hoveredPoint && (
-            <div className="pointer-events-none absolute top-0 left-8 rounded-full border border-white/14 bg-slate-950/90 px-2.5 py-0.5 text-[11px] tabular-nums text-slate-100 shadow-lg backdrop-blur-md">
+            <div className="pointer-events-none absolute top-0 left-8 rounded-md border border-white/[0.14] bg-[#18181B] px-2.5 py-0.5 text-[11px] tabular-nums text-[#FAFAFA]">
               +{hoveredPoint.minute} min · {hoveredPoint.indoorPm25.toFixed(1)}{' '}
               µg/m³
             </div>
@@ -1051,7 +1051,7 @@ export function ExposureSimulatorPanel({
 
           {/* Keyboard-focusable timeline scrubber */}
           <div className="mt-1.5 space-y-1">
-            <div className="flex items-center justify-between text-[11px] tabular-nums text-slate-300/85">
+            <div className="flex items-center justify-between text-[11px] tabular-nums text-[#71717A]">
               <span>Inspect timeline</span>
               <span>
                 {hoveredPoint
@@ -1080,19 +1080,19 @@ export function ExposureSimulatorPanel({
         </div>
 
         {/* Summary footer */}
-        <div className="flex items-center justify-between gap-2 border-t border-white/[0.06] pt-2 text-[11px] tabular-nums text-slate-300">
+        <div className="flex items-center justify-between gap-2 border-t border-white/[0.08] pt-2 text-[11px] tabular-nums text-[#A1A1AA]">
           <span>
             Start{' '}
-            <strong className="font-semibold text-white">
+            <strong className="font-semibold text-[#FAFAFA]">
               {indoorDecay.initialIndoorPm25.toFixed(0)}
             </strong>{' '}
             → 4h{' '}
-            <strong className="font-semibold text-white">
+            <strong className="font-semibold text-[#FAFAFA]">
               {indoorDecay.finalIndoorPm25.toFixed(1)}
             </strong>{' '}
             µg/m³
           </span>
-          <span className="text-[11px] text-slate-300/85">
+          <span className="text-[11px] text-[#71717A]">
             {indoorDecay.achPerHour.toFixed(2)} +{' '}
             {indoorDecay.purifierAchPerHour.toFixed(1)} ACH
           </span>

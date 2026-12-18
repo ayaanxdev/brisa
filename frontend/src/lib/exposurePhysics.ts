@@ -144,8 +144,14 @@ const LUNG_DEPOSITION_FRACTION: Record<ActivityLevel, number> = {
   running: 0.5,
 }
 
-// WHO 24h PM2.5 guideline (15 ug/m^3) * daily adult respiratory volume (20 m^3) = 300 ug/day
-const WHO_DAILY_INHALED_BUDGET_UG = 300
+// Modeled 24h Reference (300 ug; WHO 15 ug/m^3 * assumed 20 m^3/day adult respiratory volume)
+export const WHO_DAILY_INHALED_BUDGET_UG = 300
+
+// Mirrored by backend/app/services/osrm.py (TRAVEL_MODE_VENTILATION_L_MIN)
+export const TRAVEL_MODE_VENTILATION_L_MIN: Record<'foot' | 'bike', number> = {
+  foot: ACTIVITY_VENTILATION_L_MIN.walking,
+  bike: ACTIVITY_VENTILATION_L_MIN.running,
+}
 
 export interface LungDoseInput {
   pm25_ug_m3: number | null | undefined

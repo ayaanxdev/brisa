@@ -8,11 +8,13 @@ import {
   MapPin,
   Play,
   RefreshCw,
+  Route,
   Terminal,
   Wind,
 } from 'lucide-react'
 import { AirTelemetryPanel } from './components/AirTelemetryPanel'
 import { BrisaMap } from './components/BrisaMap'
+import { CleanRoutePanel, type RouteEndpoint } from './components/CleanRoutePanel'
 import { EvalLabDrawer } from './components/EvalLabDrawer'
 import { ExposureSimulatorPanel } from './components/ExposureSimulatorPanel'
 import { BRAND } from './config/brand'
@@ -23,9 +25,15 @@ import {
   queryAirAdvisory,
   queryBrisaLocation,
   queryClaimGuardEvalSummary,
+  queryRouteComparison,
 } from './lib/api'
 import { computeMieVisibility } from './lib/exposurePhysics'
-import { haversineKm } from './lib/geo'
+import { haversineKm, normalizeLon } from './lib/geo'
+import {
+  loadPinnedPlaces,
+  MAX_PINNED_PLACES,
+  savePinnedPlaces,
+} from './lib/pinnedPlaces'
 import type {
   AdvisoryLanguage,
   AirAdvisoryResponse,
@@ -36,6 +44,9 @@ import type {
   EndpointTelemetry,
   HealthResponse,
   HotspotsResponse,
+  PinnedPlace,
+  RouteComparisonResponse,
+  TravelMode,
 } from './types/air'
 
 function getAdvisoryRequestKey(
@@ -60,22 +71,67 @@ function getAdvisoryRequestKey(
   })
 }
 
+function getRouteComparisonKey(
+  origin: RouteEndpoint | null,
+  destination: RouteEndpoint | null,
+  travelMode: TravelMode,
+  mode: DataSourceMode,
+  presetId: CrisisPresetId | null,
+): string | null {
+  if (!origin || !destination) return null
+  return JSON.stringify({
+    oLat: origin.lat,
+    oLon: origin.lon,
+    dLat: destination.lat,
+    dLon: destination.lon,
+    travelMode,
+    mode,
+    presetId,
+  })
+}
+
 export function App() {
   const defaultCity = CITY_PRESETS[0]
   const [target, setTarget] = useState<{
     lat: number
     lon: number
     zoom?: number
+    seq?: number
   }>({
     lat: defaultCity.lat,
     lon: defaultCity.lon,
     zoom: defaultCity.zoom,
+    seq: 0,
   })
   const [mode, setMode] = useState<DataSourceMode>('auto')
   const [activePresetId, setActivePresetId] = useState<CrisisPresetId | null>(null)
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [simulatorOpen, setSimulatorOpen] = useState(false)
+  const [routePanelOpen, setRoutePanelOpen] = useState(false)
   const [panelCollapsed, setPanelCollapsed] = useState(false)
+  const [pinnedPlaces, setPinnedPlaces] = useState<PinnedPlace[]>(() =>
+    loadPinnedPlaces(),
+  )
+  const pinnedPlacesRef = useRef<PinnedPlace[]>(pinnedPlaces)
+  pinnedPlacesRef.current = pinnedPlaces
+  const [travelMode, setTravelMode] = useState<TravelMode>('foot')
+  const [routeOrigin, setRouteOrigin] = useState<RouteEndpoint | null>(null)
+  const [routeDestination, setRouteDestination] = useState<RouteEndpoint | null>(null)
+  const [pickingEndpoint, setPickingEndpoint] = useState<
+    'origin' | 'destination' | null
+  >(null)
+  const [routeState, setRouteState] = useState<{
+    key: string
+    data: RouteComparisonResponse
+    simulated: boolean
+  } | null>(null)
+  const [selectedRouteState, setSelectedRouteState] = useState<{
+    key: string
+    routeId: string
+  } | null>(null)
+  const [routeLoading, setRouteLoading] = useState(false)
+  const [routeError, setRouteError] = useState<string | null>(null)
+  const routeAbortRef = useRef<AbortController | null>(null)
   const [copiedCoords, setCopiedCoords] = useState(false)
   const [mapStyleStatus, setMapStyleStatus] = useState<'openfreemap' | 'fallback'>(
     'openfreemap',
@@ -274,11 +330,44 @@ export function App() {
       ? advisoryErrorState.message
       : null
 
+  const activeRouteKey = getRouteComparisonKey(
+    routeOrigin,
+    routeDestination,
+    travelMode,
+    mode,
+    activePresetId,
+  )
+  const routeData =
+    routeState && activeRouteKey && routeState.key === activeRouteKey
+      ? routeState.data
+      : null
+  const selectedRouteId =
+    selectedRouteState &&
+    activeRouteKey &&
+    selectedRouteState.key === activeRouteKey
+      ? selectedRouteState.routeId
+      : null
+  const routeSimulatedFallback =
+    routeState && activeRouteKey && routeState.key === activeRouteKey
+      ? routeState.simulated
+      : false
+
   const handleSelectCity = (cityId: 'bengaluru' | 'delhi') => {
     const preset = CITY_PRESETS.find((c) => c.id === cityId)
     if (!preset) return
     setActivePresetId(null)
-    setTarget({ lat: preset.lat, lon: preset.lon, zoom: preset.zoom })
+    setRouteOrigin(null)
+    setRouteDestination(null)
+    setRouteState(null)
+    setSelectedRouteState(null)
+    setRouteError(null)
+    setPickingEndpoint(null)
+    setTarget((prev) => ({
+      lat: preset.lat,
+      lon: preset.lon,
+      zoom: preset.zoom,
+      seq: (prev.seq ?? 0) + 1,
+    }))
   }
 
   const handleModeChange = (nextMode: DataSourceMode) => {
@@ -294,22 +383,34 @@ export function App() {
     if (!preset) return
     setActivePresetId(preset.id)
     setMode('sample')
-    setTarget({ lat: preset.lat, lon: preset.lon, zoom: preset.zoom })
+    setRouteOrigin(null)
+    setRouteDestination(null)
+    setRouteState(null)
+    setSelectedRouteState(null)
+    setRouteError(null)
+    setPickingEndpoint(null)
+    setTarget((prev) => ({
+      lat: preset.lat,
+      lon: preset.lon,
+      zoom: preset.zoom,
+      seq: (prev.seq ?? 0) + 1,
+    }))
   }
 
   const handleMapClick = useCallback((lat: number, lon: number) => {
     const rLat = Number(lat.toFixed(4))
-    const rLon = Number(lon.toFixed(4))
+    const rLon = Number(normalizeLon(lon).toFixed(4))
     setActivePresetId((prev) => {
       if (!prev) return null
       const preset = CRISIS_PRESETS.find((p) => p.id === prev)
       if (!preset) return null
       return haversineKm(rLat, rLon, preset.lat, preset.lon) <= 55 ? prev : null
     })
-    setTarget({
+    setTarget((prev) => ({
       lat: rLat,
       lon: rLon,
-    })
+      seq: (prev.seq ?? 0) + 1,
+    }))
   }, [])
 
   const handleCopyCoords = async () => {
@@ -325,7 +426,7 @@ export function App() {
   }
 
   const primaryLatency = telemetries[0]?.latencyMs
-  const rightDrawerOpen = drawerOpen || simulatorOpen
+  const rightDrawerOpen = drawerOpen || simulatorOpen || routePanelOpen
   const liveVisibility = computeMieVisibility(air?.pm25_ug_m3, air?.pm10_ug_m3)
   const activePreset =
     mode === 'sample' && activePresetId
@@ -338,7 +439,11 @@ export function App() {
   const toggleEvalDrawer = () => {
     setDrawerOpen((prev) => {
       const next = !prev
-      if (next) setSimulatorOpen(false)
+      if (next) {
+        setSimulatorOpen(false)
+        setRoutePanelOpen(false)
+        setPickingEndpoint(null)
+      }
       return next
     })
   }
@@ -346,10 +451,157 @@ export function App() {
   const toggleSimulator = () => {
     setSimulatorOpen((prev) => {
       const next = !prev
-      if (next) setDrawerOpen(false)
+      if (next) {
+        setDrawerOpen(false)
+        setRoutePanelOpen(false)
+        setPickingEndpoint(null)
+      }
       return next
     })
   }
+
+  const toggleRoutePanel = () => {
+    setRoutePanelOpen((prev) => {
+      const next = !prev
+      if (next) {
+        setDrawerOpen(false)
+        setSimulatorOpen(false)
+        setRouteOrigin((curr) =>
+          curr ?? {
+            lat: Number(target.lat.toFixed(4)),
+            lon: Number(target.lon.toFixed(4)),
+            label: 'Queried Point',
+          },
+        )
+      } else {
+        setPickingEndpoint(null)
+      }
+      return next
+    })
+  }
+
+  const handleSavePinnedPlace = useCallback(
+    (label: string) => {
+      const current = pinnedPlacesRef.current
+      if (current.length >= MAX_PINNED_PLACES) return
+      const id =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+      const next: PinnedPlace[] = [
+        ...current,
+        {
+          id,
+          label,
+          lat: Number(target.lat.toFixed(4)),
+          lon: Number(normalizeLon(target.lon).toFixed(4)),
+        },
+      ]
+      pinnedPlacesRef.current = next
+      setPinnedPlaces(next)
+      savePinnedPlaces(next)
+    },
+    [target.lat, target.lon],
+  )
+
+  const handleRemovePinnedPlace = useCallback((id: string) => {
+    const next = pinnedPlacesRef.current.filter((p) => p.id !== id)
+    pinnedPlacesRef.current = next
+    setPinnedPlaces(next)
+    savePinnedPlaces(next)
+  }, [])
+
+  const handlePickRouteCoord = useCallback(
+    (lat: number, lon: number) => {
+      const pt: RouteEndpoint = {
+        lat: Number(lat.toFixed(4)),
+        lon: Number(normalizeLon(lon).toFixed(4)),
+      }
+      if (pickingEndpoint === 'origin') {
+        setRouteOrigin(pt)
+      } else if (pickingEndpoint === 'destination') {
+        setRouteDestination(pt)
+      }
+      setPickingEndpoint(null)
+    },
+    [pickingEndpoint],
+  )
+
+  const handleSwapEndpoints = () => {
+    if (!routeOrigin || !routeDestination) return
+    setRouteOrigin(routeDestination)
+    setRouteDestination(routeOrigin)
+    setPickingEndpoint(null)
+  }
+
+  const handleClearRoute = () => {
+    routeAbortRef.current?.abort()
+    setRouteDestination(null)
+    setRouteState(null)
+    setSelectedRouteState(null)
+    setRouteError(null)
+    setRouteLoading(false)
+    setPickingEndpoint(null)
+  }
+
+  useEffect(() => {
+    if (!routeOrigin || !routeDestination || !activeRouteKey) {
+      routeAbortRef.current?.abort()
+      setRouteState(null)
+      setSelectedRouteState(null)
+      setRouteError(null)
+      setRouteLoading(false)
+      return
+    }
+
+    routeAbortRef.current?.abort()
+    const controller = new AbortController()
+    routeAbortRef.current = controller
+    const requestKey = activeRouteKey
+    setRouteState(null)
+    setSelectedRouteState(null)
+    setRouteLoading(true)
+    setRouteError(null)
+
+    void queryRouteComparison({
+      originLat: routeOrigin.lat,
+      originLon: routeOrigin.lon,
+      destLat: routeDestination.lat,
+      destLon: routeDestination.lon,
+      travelMode,
+      mode,
+      presetId: activePresetId,
+      signal: controller.signal,
+    })
+      .then((res) => {
+        if (controller.signal.aborted) return
+        setRouteState({
+          key: requestKey,
+          data: res.data,
+          simulated: res.isSimulatedFallback,
+        })
+        setSelectedRouteState({
+          key: requestKey,
+          routeId: res.data.cleanest_route_id,
+        })
+        setRouteError(null)
+      })
+      .catch((err) => {
+        if (controller.signal.aborted) return
+        setRouteState(null)
+        setSelectedRouteState(null)
+        setRouteError(
+          err instanceof Error ? err.message : 'Unable to compare routes.',
+        )
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setRouteLoading(false)
+        }
+      })
+
+    return () => controller.abort()
+  }, [routeOrigin, routeDestination, travelMode, mode, activePresetId, activeRouteKey])
 
   return (
     <main className="relative h-screen w-screen overflow-hidden select-none">
@@ -360,6 +612,21 @@ export function App() {
         hotspots={hotspots?.hotspots ?? []}
         drawerOpen={rightDrawerOpen}
         panelCollapsed={panelCollapsed}
+        pinnedPlaces={pinnedPlaces}
+        onSavePinnedPlace={handleSavePinnedPlace}
+        onRemovePinnedPlace={handleRemovePinnedPlace}
+        routeData={routeData}
+        isRoutingActive={routePanelOpen}
+        selectedRouteId={selectedRouteId}
+        onSelectRoute={(routeId) => {
+          if (activeRouteKey) {
+            setSelectedRouteState({ key: activeRouteKey, routeId })
+          }
+        }}
+        routeOrigin={routeOrigin}
+        routeDestination={routeDestination}
+        pickingEndpoint={pickingEndpoint}
+        onPickRouteCoord={handlePickRouteCoord}
         onSelectCoord={handleMapClick}
         onRefreshTarget={() =>
           void runQuery(target.lat, target.lon, mode, activePresetId)
@@ -371,17 +638,17 @@ export function App() {
       <div className="pointer-events-none fixed inset-0 z-10 flex flex-col gap-3 p-4">
         {/* Top Floating Spatial Pill Bar */}
         <header className="flex shrink-0 flex-wrap items-center justify-between gap-3">
-          <div className="glass-pill pointer-events-auto flex items-center gap-3 rounded-full px-4 py-1.5">
+          <div className="glass-pill pointer-events-auto flex items-center gap-2.5 rounded-xl px-3 py-1.5">
             <div className="flex items-center gap-2">
-              <span className="flex h-7 w-7 items-center justify-center rounded-full bg-sky-500/20 text-sky-300 border border-sky-400/40">
+              <span className="flex h-7 w-7 items-center justify-center rounded-lg border border-white/[0.08] bg-[#18181B] text-[#FAFAFA]">
                 <Wind className="h-3.5 w-3.5" />
               </span>
-              <h1 className="text-sm font-semibold tracking-tight text-white">
+              <h1 className="text-sm font-semibold tracking-tight text-[#FAFAFA]">
                 {BRAND.name}
               </h1>
             </div>
 
-            <div className="h-4 w-px bg-white/12" />
+            <div className="h-4 w-px bg-white/[0.08]" />
 
             {/* Quick Jump City Pills */}
             <nav className="flex items-center gap-1" aria-label="City presets">
@@ -394,10 +661,10 @@ export function App() {
                     key={city.id}
                     type="button"
                     onClick={() => handleSelectCity(city.id)}
-                    className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium transition-colors ${
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
                       isNear
-                        ? 'bg-sky-500/25 text-sky-100 border border-sky-400/45'
-                        : 'text-slate-200 hover:bg-white/[0.08] hover:text-white'
+                        ? 'border border-white/[0.14] bg-white/[0.08] text-[#FAFAFA]'
+                        : 'border border-transparent text-[#A1A1AA] hover:bg-white/[0.06] hover:text-[#FAFAFA]'
                     }`}
                   >
                     <MapPin className="h-3 w-3" />
@@ -407,18 +674,18 @@ export function App() {
               })}
             </nav>
 
-            <div className="hidden h-4 w-px bg-white/12 sm:block" />
+            <div className="hidden h-4 w-px bg-white/[0.08] sm:block" />
 
             <button
               type="button"
               onClick={handleCopyCoords}
               title="Copy queried coordinates"
-              className="hidden items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] text-slate-200 tabular-nums transition-colors hover:bg-white/[0.08] sm:inline-flex"
+              className="hidden items-center gap-1.5 rounded-lg px-2 py-1 text-[11px] text-[#A1A1AA] tabular-nums transition-colors hover:bg-white/[0.06] hover:text-[#FAFAFA] sm:inline-flex"
             >
               {copiedCoords ? (
                 <Check className="h-3.5 w-3.5 text-emerald-400" />
               ) : (
-                <Crosshair className="h-3.5 w-3.5 text-sky-400" />
+                <Crosshair className="h-3.5 w-3.5 text-[#71717A]" />
               )}
               <span>
                 {target.lat.toFixed(4)}, {target.lon.toFixed(4)}
@@ -428,12 +695,12 @@ export function App() {
 
           {/* Quick Atmospheric Stress-Test Lab Pill Strip */}
           <div
-            className="glass-pill pointer-events-auto hidden flex-wrap items-center gap-1 rounded-full px-2.5 py-1 md:flex"
+            className="glass-pill pointer-events-auto hidden flex-wrap items-center gap-1 rounded-xl px-2.5 py-1.5 md:flex"
             role="group"
             aria-label={BRAND.stressLabTitle}
           >
-            <span className="inline-flex items-center gap-1 pl-1 pr-1.5 text-[10px] font-semibold uppercase tracking-[0.11em] text-slate-300">
-              <Play className="h-3 w-3 text-sky-400" />
+            <span className="inline-flex items-center gap-1 pl-1 pr-1.5 text-[11px] font-semibold uppercase tracking-[0.08em] text-[#71717A]">
+              <Play className="h-3 w-3 text-[#71717A]" />
               {BRAND.stressLabShortTitle}
             </span>
             {CRISIS_PRESETS.map((preset) => {
@@ -445,10 +712,10 @@ export function App() {
                   aria-pressed={active}
                   onClick={() => handleSelectCrisisPreset(preset.id)}
                   title={`${preset.name} — ${preset.summary}`}
-                  className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                  className={`rounded-lg px-2.5 py-1 text-[11px] font-medium transition-colors ${
                     active
-                      ? 'border border-sky-400/45 bg-sky-500/25 text-sky-100'
-                      : 'text-slate-200 hover:bg-white/[0.08] hover:text-white'
+                      ? 'border border-white/[0.14] bg-white/[0.08] text-[#FAFAFA]'
+                      : 'border border-transparent text-[#A1A1AA] hover:bg-white/[0.06] hover:text-[#FAFAFA]'
                   }`}
                 >
                   {preset.shortName}
@@ -457,12 +724,12 @@ export function App() {
             })}
             {mode === 'sample' && (
               <>
-                <span className="mx-0.5 h-3.5 w-px bg-white/12" />
+                <span className="mx-0.5 h-3.5 w-px bg-white/[0.08]" />
                 <button
                   type="button"
                   onClick={() => handleModeChange('auto')}
                   title="Exit sample replay and restore live queries"
-                  className="rounded-full px-2.5 py-1 text-[11px] font-medium text-emerald-200 transition-colors hover:bg-emerald-500/18 hover:text-emerald-100"
+                  className="rounded-md border border-emerald-500/20 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-400 transition-colors hover:bg-emerald-500/15"
                 >
                   Live
                 </button>
@@ -477,7 +744,7 @@ export function App() {
               onClick={() =>
                 void runQuery(target.lat, target.lon, mode, activePresetId)
               }
-              className="glass-pill flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-slate-100 transition-colors hover:bg-white/10 hover:text-white"
+              className="glass-pill flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-[#A1A1AA] transition-colors hover:bg-white/[0.06] hover:text-[#FAFAFA]"
               aria-label="Refresh air quality query"
               title="Refresh air quality query"
             >
@@ -488,18 +755,40 @@ export function App() {
 
             <button
               type="button"
-              aria-expanded={simulatorOpen}
-              onClick={toggleSimulator}
-              className={`glass-pill inline-flex items-center gap-1.5 sm:gap-2 rounded-full px-3 py-1.5 sm:px-4 text-xs font-medium transition-colors ${
-                simulatorOpen
-                  ? 'border-sky-400/50 bg-sky-500/22 text-sky-100'
-                  : 'text-slate-100 hover:bg-white/10 hover:text-white'
+              aria-expanded={routePanelOpen}
+              onClick={toggleRoutePanel}
+              className={`glass-pill inline-flex items-center gap-1.5 sm:gap-2 rounded-lg px-3 py-1.5 sm:px-3.5 text-xs font-medium transition-colors ${
+                routePanelOpen
+                  ? 'border-white/[0.14] bg-white/[0.08] text-[#FAFAFA]'
+                  : 'text-[#A1A1AA] hover:bg-white/[0.06] hover:text-[#FAFAFA]'
               }`}
             >
-              <Eye className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+              <Route className="h-3.5 w-3.5 shrink-0 text-[#A1A1AA]" />
+              <span>Clean Route</span>
+              {routeData && (
+                <span className="rounded-md border border-emerald-500/20 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-400 tabular-nums">
+                  {routeData.alternatives_available &&
+                  routeData.dose_reduction_pct > 0
+                    ? `-${Math.round(routeData.dose_reduction_pct)}%`
+                    : `${routeData.routes.length} rt`}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              aria-expanded={simulatorOpen}
+              onClick={toggleSimulator}
+              className={`glass-pill inline-flex items-center gap-1.5 sm:gap-2 rounded-lg px-3 py-1.5 sm:px-3.5 text-xs font-medium transition-colors ${
+                simulatorOpen
+                  ? 'border-white/[0.14] bg-white/[0.08] text-[#FAFAFA]'
+                  : 'text-[#A1A1AA] hover:bg-white/[0.06] hover:text-[#FAFAFA]'
+              }`}
+            >
+              <Eye className="h-3.5 w-3.5 shrink-0 text-[#A1A1AA]" />
               <span className="sm:hidden">Haze Lab</span>
               <span className="hidden sm:inline">Haze &amp; Lung Lab</span>
-              <span className="rounded-full bg-white/[0.08] px-2 py-0.5 text-[10px] font-semibold text-slate-200 tabular-nums">
+              <span className="rounded-md border border-white/[0.08] bg-[#18181B] px-1.5 py-0.5 text-[10px] font-semibold text-[#A1A1AA] tabular-nums">
                 {air?.pm25_ug_m3 != null
                   ? `${liveVisibility.visualRangeKm >= 100 ? Math.round(liveVisibility.visualRangeKm) : liveVisibility.visualRangeKm.toFixed(1)} km`
                   : 'Sim'}
@@ -510,20 +799,20 @@ export function App() {
               type="button"
               aria-expanded={drawerOpen}
               onClick={toggleEvalDrawer}
-              className={`glass-pill inline-flex items-center gap-1.5 sm:gap-2 rounded-full px-3 py-1.5 sm:px-4 text-xs font-medium transition-colors ${
+              className={`glass-pill inline-flex items-center gap-1.5 sm:gap-2 rounded-lg px-3 py-1.5 sm:px-3.5 text-xs font-medium transition-colors ${
                 drawerOpen
-                  ? 'border-sky-400/50 bg-sky-500/22 text-sky-100'
-                  : 'text-slate-100 hover:bg-white/10 hover:text-white'
+                  ? 'border-white/[0.14] bg-white/[0.08] text-[#FAFAFA]'
+                  : 'text-[#A1A1AA] hover:bg-white/[0.06] hover:text-[#FAFAFA]'
               }`}
             >
-              <Terminal className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+              <Terminal className="h-3.5 w-3.5 shrink-0 text-[#A1A1AA]" />
               <span className="sm:hidden">Eval Lab</span>
               <span className="hidden sm:inline">API &amp; Eval Lab</span>
               <span
-                className={`rounded-full px-2 py-0.5 text-[10px] font-semibold tabular-nums ${
+                className={`rounded-md border px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ${
                   isSampleFallback
-                    ? 'bg-amber-400/22 text-amber-100'
-                    : 'bg-emerald-400/22 text-emerald-200'
+                    ? 'border-amber-500/20 bg-amber-500/10 text-amber-400'
+                    : 'border-emerald-500/20 bg-emerald-500/10 text-emerald-400'
                 }`}
               >
                 {activePreset
@@ -543,9 +832,9 @@ export function App() {
             <div
               role="status"
               aria-live="polite"
-              className="glass-pill inline-flex items-center gap-2 rounded-full px-3.5 py-1 text-[11px] font-medium text-sky-100"
+              className="glass-pill inline-flex items-center gap-2 rounded-lg px-3 py-1 text-[11px] font-medium text-[#A1A1AA]"
             >
-              <span className="h-1.5 w-1.5 rounded-full bg-sky-400 animate-pulse" />
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
               <span>Waking live API...</span>
             </div>
           </div>
@@ -577,6 +866,44 @@ export function App() {
           </div>
 
           <div className="ml-auto flex h-full min-h-0 flex-col items-end justify-between">
+            <CleanRoutePanel
+              open={routePanelOpen}
+              onClose={() => {
+                setRoutePanelOpen(false)
+                setPickingEndpoint(null)
+              }}
+              travelMode={travelMode}
+              onTravelModeChange={setTravelMode}
+              origin={routeOrigin}
+              destination={routeDestination}
+              pickingEndpoint={pickingEndpoint}
+              onTogglePickEndpoint={(ep) =>
+                setPickingEndpoint((prev) => (prev === ep ? null : ep))
+              }
+              onSetOrigin={(pt) => {
+                setRouteOrigin(pt)
+                setPickingEndpoint(null)
+              }}
+              onSetDestination={(pt) => {
+                setRouteDestination(pt)
+                setPickingEndpoint(null)
+              }}
+              onSwapEndpoints={handleSwapEndpoints}
+              onClearRoute={handleClearRoute}
+              currentTarget={{ lat: target.lat, lon: target.lon }}
+              pinnedPlaces={pinnedPlaces}
+              routeData={routeData}
+              selectedRouteId={selectedRouteId}
+              onSelectRoute={(routeId) => {
+                if (activeRouteKey) {
+                  setSelectedRouteState({ key: activeRouteKey, routeId })
+                }
+              }}
+              loading={routeLoading}
+              error={routeError}
+              isSimulatedFallback={routeSimulatedFallback}
+            />
+
             <ExposureSimulatorPanel
               open={simulatorOpen}
               onClose={() => setSimulatorOpen(false)}
@@ -612,23 +939,23 @@ export function App() {
 
             {/* Minimal Spatial Legend Pill (bottom-right above attribution, hidden when drawer open) */}
             {!rightDrawerOpen && (
-              <div className="glass-pill mt-auto mb-10 mr-10 hidden items-center gap-3 rounded-full px-3.5 py-1.5 text-[11px] text-slate-200 xl:inline-flex">
+              <div className="glass-pill mt-auto mb-10 mr-10 hidden items-center gap-3 rounded-xl px-3.5 py-1.5 text-[11px] text-[#A1A1AA] xl:inline-flex">
                 <span className="inline-flex items-center gap-1.5">
-                  <Wind className="h-3 w-3 text-sky-300" />
+                  <Wind className="h-3 w-3 text-sky-400" />
                   Upwind ±60°
                 </span>
-                <span className="h-3 w-px bg-white/12" />
+                <span className="h-3 w-px bg-white/[0.08]" />
                 <span className="inline-flex items-center gap-1.5">
                   <Ban className="h-3 w-3 text-rose-400" />
                   Spike / &gt;6h Stale
                 </span>
-                <span className="h-3 w-px bg-white/12" />
+                <span className="h-3 w-px bg-white/[0.08]" />
                 <span className="inline-flex items-center gap-1.5">
-                  <Flame className="h-3 w-3 text-amber-300" />
+                  <Flame className="h-3 w-3 text-amber-400" />
                   FIRMS Plume
                 </span>
-                <span className="h-3 w-px bg-white/12" />
-                <span className="text-slate-300">Click map to query</span>
+                <span className="h-3 w-px bg-white/[0.08]" />
+                <span className="text-[#71717A]">Click map to query</span>
               </div>
             )}
           </div>

@@ -9,11 +9,11 @@ export interface AqiTone {
 export function getNaqiTone(naqi: number | null): AqiTone {
   if (naqi == null) {
     return {
-      accent: '#94a3b8',
-      softBg: 'rgba(148, 163, 184, 0.12)',
-      border: 'rgba(148, 163, 184, 0.25)',
-      text: 'text-slate-300',
-      glow: 'rgba(148, 163, 184, 0.18)',
+      accent: '#a1a1aa',
+      softBg: 'rgba(161, 161, 170, 0.10)',
+      border: 'rgba(255, 255, 255, 0.10)',
+      text: 'text-zinc-300',
+      glow: 'rgba(255, 255, 255, 0.08)',
     }
   }
   if (naqi <= 50) {

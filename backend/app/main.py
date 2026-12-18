@@ -144,14 +144,40 @@ if settings.cors_origin_list:
 app.include_router(router)
 
 
+SCALAR_OBSIDIAN_CSS = """
+.dark-mode,
+:root.dark-mode {
+  --scalar-background-1: #09090b;
+  --scalar-background-2: #111113;
+  --scalar-background-3: #18181b;
+  --scalar-background-accent: rgba(255, 255, 255, 0.06);
+  --scalar-color-1: #fafafa;
+  --scalar-color-2: #a1a1aa;
+  --scalar-color-3: #71717a;
+  --scalar-color-accent: #fafafa;
+  --scalar-border-color: rgba(255, 255, 255, 0.08);
+  --scalar-button-1: #18181b;
+  --scalar-button-1-color: #fafafa;
+  --scalar-button-1-hover: rgba(255, 255, 255, 0.08);
+  --scalar-scrollbar-color: #27272a;
+  --scalar-scrollbar-color-active: #3f3f46;
+}
+::selection {
+  background: rgba(255, 255, 255, 0.16);
+  color: #fafafa;
+}
+"""
+
+
 @app.get("/docs", include_in_schema=False)
 async def scalar_docs() -> HTMLResponse:
     return get_scalar_api_reference(
         openapi_url=app.openapi_url,
         title=f"{APP_NAME} API Reference",
-        theme=Theme.DEEP_SPACE,
+        theme=Theme.DEFAULT,
         dark_mode=True,
         force_dark_mode_state="dark",
         default_open_all_tags=True,
         telemetry=False,
+        custom_css=SCALAR_OBSIDIAN_CSS,
     )

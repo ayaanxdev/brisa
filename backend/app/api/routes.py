@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
 import math
 from dataclasses import asdict
-from typing import Any
+from typing import Annotated, Any
 
+import httpx
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -20,22 +23,68 @@ from app.core.claimguard import (
     get_cached_advisory,
     save_cached_advisory,
 )
-from app.core.fusion import fuse_station_readings
+from app.core.fusion import fuse_station_readings, haversine_km
 from app.core.ratelimit import SlidingWindowRateLimiter, extract_client_ip
 from app.core.singleflight import singleflight
+from app.db import grid_cell
 from app.evals.claimguard_eval import SUMMARY_OUTPUT_PATH
 from app.services.firms import fetch_nearby_hotspots, fetch_nearby_hotspots_with_wind
+from app.services.geocode import GeocodeError, normalize_geocode_query, search_places
 from app.services.open_meteo import (
     extract_pm25_trend_and_cleanest_window,
     extract_six_pollutants,
     fetch_open_meteo_bundle,
+    get_cached_open_meteo_bundle,
 )
 from app.services.openaq import fetch_nearby_pm25_stations
+from app.services.osrm import (
+    TRAVEL_MODE_VENTILATION_L_MIN,
+    WHO_DAILY_INHALED_BUDGET_UG,
+    OsrmRoutingError,
+    TravelMode,
+    compute_route_exposure,
+    fetch_osrm_routes,
+    order_unique_cells_for_routes,
+    sample_linestring_points,
+)
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 advisory_rate_limiter = SlidingWindowRateLimiter(
     max_tracked_ips=settings.rate_limit_max_tracked_ips,
 )
+geocode_rate_limiter = SlidingWindowRateLimiter(
+    max_tracked_ips=settings.rate_limit_max_tracked_ips,
+)
+
+
+def _enforce_ip_rate_limit(
+    limiter: SlidingWindowRateLimiter,
+    request: Request,
+    *,
+    max_requests: int,
+    window_seconds: int,
+    detail: str,
+) -> None:
+    client_ip = extract_client_ip(
+        request,
+        trust_proxy_headers=settings.trust_proxy_headers,
+        trusted_proxy_hops=settings.trusted_proxy_hops,
+    )
+    decision = limiter.check(
+        client_ip,
+        max_requests=max_requests,
+        window_seconds=window_seconds,
+    )
+    if not decision.allowed:
+        raise HTTPException(
+            status_code=429,
+            detail=detail,
+            headers={
+                "Retry-After": str(decision.retry_after_seconds),
+                "Cache-Control": "no-store",
+            },
+        )
 
 
 def _current(bundle: dict[str, Any], section: str) -> dict[str, Any]:
@@ -467,25 +516,13 @@ async def post_air_advisory(
     response: Response,
 ) -> AdvisoryResponse:
     response.headers["Cache-Control"] = "no-store"
-    client_ip = extract_client_ip(
+    _enforce_ip_rate_limit(
+        advisory_rate_limiter,
         request,
-        trust_proxy_headers=settings.trust_proxy_headers,
-        trusted_proxy_hops=settings.trusted_proxy_hops,
-    )
-    decision = advisory_rate_limiter.check(
-        client_ip,
         max_requests=settings.advisory_rate_limit_requests,
         window_seconds=settings.advisory_rate_limit_window_seconds,
+        detail="Advisory rate limit exceeded; retry shortly.",
     )
-    if not decision.allowed:
-        raise HTTPException(
-            status_code=429,
-            detail="Advisory rate limit exceeded; retry shortly.",
-            headers={
-                "Retry-After": str(decision.retry_after_seconds),
-                "Cache-Control": "no-store",
-            },
-        )
 
     fg = payload.to_fact_graph()
     lat, lon = payload.resolve_coordinates()
@@ -533,3 +570,343 @@ async def get_claimguard_eval_summary() -> dict[str, Any]:
             detail="Invalid ClaimGuard evaluation summary payload",
         )
     return payload
+
+
+MAX_ROUTE_CORRIDOR_KM = 25.0
+MIN_ROUTE_CORRIDOR_KM = 0.1
+MAX_ROUTE_UNCACHED_CELL_LOOKUPS = 4
+
+
+def _combine_route_source_types(sources: list[str]) -> str:
+    if "live_fused" in sources:
+        return "live_fused"
+    if "cached" in sources:
+        return "cached"
+    return "fallback"
+
+
+async def _resolve_cell_pm25(
+    g_lat: float,
+    g_lon: float,
+    *,
+    preloaded_bundle: dict[str, Any] | None = None,
+) -> tuple[float | None, str, bool]:
+    if preloaded_bundle is not None:
+        bundle = preloaded_bundle
+        try:
+            readings = await fetch_nearby_pm25_stations(g_lat, g_lon)
+        except (httpx.HTTPError, ValueError) as exc:
+            logger.warning(
+                "OpenAQ lookup failed for (%s, %s); falling back to Open-Meteo: %s",
+                g_lat,
+                g_lon,
+                exc,
+            )
+            readings = []
+    else:
+        bundle_res, readings_res = await asyncio.gather(
+            fetch_open_meteo_bundle(g_lat, g_lon),
+            fetch_nearby_pm25_stations(g_lat, g_lon),
+            return_exceptions=True,
+        )
+        if isinstance(bundle_res, BaseException):
+            if isinstance(bundle_res, (httpx.HTTPError, ValueError)):
+                return None, "fallback", False
+            raise bundle_res
+        bundle = bundle_res
+        if isinstance(readings_res, BaseException):
+            if isinstance(readings_res, (httpx.HTTPError, ValueError)):
+                logger.warning(
+                    "OpenAQ lookup failed for (%s, %s); falling back to Open-Meteo: %s",
+                    g_lat,
+                    g_lon,
+                    readings_res,
+                )
+                readings = []
+            else:
+                raise readings_res
+        else:
+            readings = readings_res
+
+    air_current = _current(bundle, "air_quality")
+    weather_current = _current(bundle, "weather")
+    pm25_val = _optional_float(air_current.get("pm2_5"))
+    wind_speed = _optional_float(weather_current.get("wind_speed_10m"))
+    wind_from = _optional_float(weather_current.get("wind_direction_10m"))
+
+    fusion = fuse_station_readings(
+        target_lat=g_lat,
+        target_lon=g_lon,
+        readings=readings,
+        wind_from_deg=wind_from,
+        wind_speed_ms=wind_speed,
+        fallback_pm25=float(pm25_val) if pm25_val is not None else None,
+    )
+    cache_hit = bool(bundle.get("cache_hit", False))
+    if fusion.fused_pm25 is None:
+        return None, "fallback", cache_hit
+    if fusion.source_type == "live_fused":
+        return float(fusion.fused_pm25), ("cached" if cache_hit else "live_fused"), cache_hit
+    return float(fusion.fused_pm25), "fallback", cache_hit
+
+
+@router.get(
+    "/api/v1/routes/compare",
+    tags=["Clean-Air Routing"],
+    summary="Compare fastest vs. cleanest walking/cycling corridors",
+    description=(
+        "Fetches up to 3 OpenStreetMap OSRM pedestrian or cycling routes (the router may "
+        "return fewer depending on street topology) between Point A and Point B, samples "
+        "evenly spaced points along each LineString deduplicated to 2-decimal spatial grid "
+        "cells, and compares cumulative inhaled PM2.5 dose against a Modeled 24h Reference "
+        "(300 ug; WHO 15 ug/m3 x assumed 20 m3/day)."
+    ),
+)
+async def compare_routes(
+    response: Response,
+    origin_lat: float = Query(..., ge=-90.0, le=90.0),
+    origin_lon: float = Query(..., ge=-180.0, le=180.0),
+    dest_lat: float = Query(..., ge=-90.0, le=90.0),
+    dest_lon: float = Query(..., ge=-180.0, le=180.0),
+    mode: Annotated[TravelMode, Query()] = "foot",
+) -> dict[str, Any]:
+    coords = (origin_lat, origin_lon, dest_lat, dest_lon)
+    if not all(math.isfinite(val) for val in coords):
+        raise HTTPException(
+            status_code=422,
+            detail="Origin and destination coordinates must be finite numbers.",
+        )
+
+    straight_km = haversine_km(origin_lat, origin_lon, dest_lat, dest_lon)
+    if straight_km < MIN_ROUTE_CORRIDOR_KM:
+        raise HTTPException(
+            status_code=422,
+            detail="Origin and destination must be at least 100 meters apart.",
+        )
+    if straight_km > MAX_ROUTE_CORRIDOR_KM:
+        raise HTTPException(
+            status_code=422,
+            detail="Corridor distance exceeds the 25 km limit for walking and cycling routes.",
+        )
+
+    try:
+        osrm_routes, osrm_cache_hit = await fetch_osrm_routes(
+            origin_lat,
+            origin_lon,
+            dest_lat,
+            dest_lon,
+            mode=mode,
+        )
+    except OsrmRoutingError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+    route_samples = [sample_linestring_points(route.coordinates) for route in osrm_routes]
+    ordered_cells = order_unique_cells_for_routes(route_samples)
+
+    # Reuse probed cached snapshots directly so mid-loop TTL expiry never triggers extra live calls.
+    resolved_cells: dict[tuple[float, float], tuple[float, str]] = {}
+    uncached_count = 0
+    for cell in ordered_cells:
+        c_lat, c_lon = cell
+        cached_bundle = get_cached_open_meteo_bundle(c_lat, c_lon)
+        if cached_bundle is None and uncached_count >= MAX_ROUTE_UNCACHED_CELL_LOOKUPS:
+            continue
+        pm25, src_type, cache_hit = await _resolve_cell_pm25(
+            c_lat,
+            c_lon,
+            preloaded_bundle=cached_bundle,
+        )
+        if cached_bundle is None and not cache_hit:
+            uncached_count += 1
+        if pm25 is not None:
+            resolved_cells[cell] = (pm25, src_type)
+
+    if not resolved_cells:
+        raise HTTPException(
+            status_code=503,
+            detail="Air quality telemetry is temporarily unavailable along this corridor.",
+        )
+
+    def _cell_value(pt: tuple[float, float]) -> tuple[float, str]:
+        cell = grid_cell(pt[0], pt[1])
+        direct = resolved_cells.get(cell)
+        if direct is not None:
+            return direct
+        nearest_cell = min(
+            resolved_cells.keys(),
+            key=lambda c: haversine_km(pt[0], pt[1], c[0], c[1]),
+        )
+        nearest_pm25, _ = resolved_cells[nearest_cell]
+        return nearest_pm25, "fallback"
+
+    evaluated: list[dict[str, Any]] = []
+    for idx, (route, pts) in enumerate(zip(osrm_routes, route_samples, strict=True)):
+        sampled_payload: list[dict[str, float]] = []
+        point_sources: list[str] = []
+        for p_lat, p_lon in pts:
+            pm25_val, src = _cell_value((p_lat, p_lon))
+            sampled_payload.append(
+                {
+                    "lat": round(p_lat, 5),
+                    "lon": round(p_lon, 5),
+                    "pm25_ug_m3": round(pm25_val, 2),
+                }
+            )
+            point_sources.append(src)
+
+        avg_pm25 = sum(item["pm25_ug_m3"] for item in sampled_payload) / len(sampled_payload)
+        peak_pm25 = max(item["pm25_ug_m3"] for item in sampled_payload)
+        inhaled_ug, who_pct = compute_route_exposure(
+            duration_s=route.duration_s,
+            avg_pm25_ug_m3=avg_pm25,
+            mode=mode,
+        )
+        route_source = _combine_route_source_types(point_sources)
+        evaluated.append(
+            {
+                "id": f"route-{idx}",
+                "_duration_s": route.duration_s,
+                "_distance_m": route.distance_m,
+                "_inhaled_ug": inhaled_ug,
+                "distance_km": round(route.distance_m / 1000.0, 2),
+                "duration_min": round(route.duration_s / 60.0, 1),
+                "avg_pm25_ug_m3": round(avg_pm25, 2),
+                "peak_pm25_ug_m3": round(peak_pm25, 2),
+                "inhaled_ug_pm25": round(inhaled_ug, 2),
+                "who_daily_dose_pct": round(who_pct, 1),
+                "source_type": route_source,
+                "geometry": {
+                    "type": "LineString",
+                    "coordinates": [[round(lon, 5), round(lat, 5)] for lon, lat in route.coordinates],
+                },
+                "sampled_points": sampled_payload,
+            }
+        )
+
+    fastest_idx = min(
+        range(len(evaluated)),
+        key=lambda i: (evaluated[i]["_duration_s"], evaluated[i]["_distance_m"]),
+    )
+    cleanest_idx = min(
+        range(len(evaluated)),
+        key=lambda i: (evaluated[i]["_inhaled_ug"], evaluated[i]["_duration_s"]),
+    )
+
+    for idx, item in enumerate(evaluated):
+        item["is_fastest"] = idx == fastest_idx
+        item["is_cleanest"] = idx == cleanest_idx
+
+    fastest = evaluated[fastest_idx]
+    cleanest = evaluated[cleanest_idx]
+    extra_duration_min = round(
+        (cleanest["_duration_s"] - fastest["_duration_s"]) / 60.0,
+        1,
+    )
+    if extra_duration_min == -0.0:
+        extra_duration_min = 0.0
+
+    fastest_inhaled = fastest["_inhaled_ug"]
+    cleanest_inhaled = cleanest["_inhaled_ug"]
+    if fastest_inhaled > 0.0:
+        dose_reduction_pct = round(
+            ((fastest_inhaled - cleanest_inhaled) / fastest_inhaled) * 100.0,
+            1,
+        )
+    else:
+        dose_reduction_pct = 0.0
+    if dose_reduction_pct == -0.0:
+        dose_reduction_pct = 0.0
+
+    route_outputs = [
+        {k: v for k, v in item.items() if not k.startswith("_")}
+        for item in evaluated
+    ]
+    overall_source = _combine_route_source_types(
+        [item["source_type"] for item in route_outputs]
+    )
+
+    response.headers["Cache-Control"] = "public, max-age=60, s-maxage=300"
+    return {
+        "origin": {"lat": round(origin_lat, 5), "lon": round(origin_lon, 5)},
+        "destination": {"lat": round(dest_lat, 5), "lon": round(dest_lon, 5)},
+        "mode": mode,
+        "ventilation_l_min": TRAVEL_MODE_VENTILATION_L_MIN[mode],
+        "who_daily_budget_ug": WHO_DAILY_INHALED_BUDGET_UG,
+        "alternatives_available": len(route_outputs) > 1,
+        "fastest_route_id": fastest["id"],
+        "cleanest_route_id": cleanest["id"],
+        "dose_reduction_pct": dose_reduction_pct,
+        "extra_duration_min": extra_duration_min,
+        "source_type": overall_source,
+        "osrm_cache_hit": osrm_cache_hit,
+        "attribution": (
+            "Routing by OpenStreetMap / FOSSGIS (https://routing.openstreetmap.de) · "
+            "Map corrections: https://www.openstreetmap.org/fixthemap"
+        ),
+        "attribution_url": "https://routing.openstreetmap.de",
+        "map_fix_url": "https://www.openstreetmap.org/fixthemap",
+        "routes": route_outputs,
+    }
+
+
+@router.get(
+    "/api/v1/geocode",
+    tags=["Clean-Air Routing"],
+    summary="Global place-name search for routing endpoints",
+    description=(
+        "Proxies OpenStreetMap Photon place-name autocomplete with optional map-center "
+        "bias, 24h SQLite WAL caching, singleflight coalescing, and per-IP rate limiting."
+    ),
+)
+async def geocode_places(
+    request: Request,
+    response: Response,
+    q: str = Query(..., max_length=256),
+    lat: float | None = Query(default=None, ge=-90.0, le=90.0),
+    lon: float | None = Query(default=None, ge=-180.0, le=180.0),
+    limit: int = Query(default=5, ge=1, le=5),
+) -> dict[str, Any]:
+    _enforce_ip_rate_limit(
+        geocode_rate_limiter,
+        request,
+        max_requests=settings.geocode_rate_limit_requests,
+        window_seconds=settings.geocode_rate_limit_window_seconds,
+        detail="Place search rate limit exceeded; retry shortly.",
+    )
+
+    cleaned_q = normalize_geocode_query(q)
+    if len(cleaned_q) < 2 or len(cleaned_q) > 120:
+        raise HTTPException(
+            status_code=422,
+            detail="Query parameter 'q' must be between 2 and 120 characters after trimming.",
+        )
+
+    if (lat is not None and not math.isfinite(lat)) or (
+        lon is not None and not math.isfinite(lon)
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail="Optional map bias coordinates must be finite numbers.",
+        )
+
+    try:
+        places, cache_hit = await search_places(
+            cleaned_q,
+            bias_lat=lat,
+            bias_lon=lon,
+            limit=limit,
+        )
+    except GeocodeError as exc:
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail=str(exc),
+            headers={"Cache-Control": "no-store"},
+        ) from exc
+
+    response.headers["Cache-Control"] = "public, max-age=300, s-maxage=1800"
+    return {
+        "query": cleaned_q,
+        "cache_hit": cache_hit,
+        "count": len(places),
+        "results": [asdict(place) for place in places],
+    }

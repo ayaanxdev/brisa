@@ -4,12 +4,20 @@
 @layer base {
   :root {
     color-scheme: dark;
-    --brisa-bg: #06090f;
-    --brisa-glass-border: rgba(255, 255, 255, 0.11);
-    --brisa-divider: rgba(255, 255, 255, 0.08);
-    --brisa-surface-subtle: rgba(255, 255, 255, 0.045);
-    --brisa-surface-hover: rgba(255, 255, 255, 0.095);
-    --brisa-focus-ring: rgba(56, 189, 248, 0.9);
+    --brisa-bg: #09090b;
+    --brisa-panel: rgba(17, 17, 19, 0.86);
+    --brisa-control: #18181b;
+    --brisa-glass-border: rgba(255, 255, 255, 0.08);
+    --brisa-border-active: rgba(255, 255, 255, 0.14);
+    --brisa-divider: rgba(255, 255, 255, 0.07);
+    --brisa-surface-subtle: #18181b;
+    --brisa-surface-hover: rgba(255, 255, 255, 0.06);
+    --brisa-focus-ring: rgba(255, 255, 255, 0.65);
+  }
+
+  ::selection {
+    background: rgba(255, 255, 255, 0.16);
+    color: #fafafa;
   }
 
   html,
@@ -20,7 +28,7 @@
     margin: 0;
     padding: 0;
     background-color: var(--brisa-bg);
-    caret-color: #38bdf8;
+    caret-color: #fafafa;
     text-rendering: optimizeLegibility;
     -webkit-font-smoothing: antialiased;
     font-family:
@@ -49,29 +57,21 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Spatial glass surfaces */
+/* Spatial obsidian surfaces */
 .glass-panel {
-  background: linear-gradient(
-    165deg,
-    rgba(13, 19, 32, 0.86) 0%,
-    rgba(7, 11, 20, 0.92) 100%
-  );
-  backdrop-filter: blur(28px) saturate(165%);
-  -webkit-backdrop-filter: blur(28px) saturate(165%);
+  background: var(--brisa-panel);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
   border: 1px solid var(--brisa-glass-border);
-  box-shadow:
-    0 24px 60px rgba(0, 0, 0, 0.62),
-    inset 0 1px 0 rgba(255, 255, 255, 0.09);
+  box-shadow: none;
 }
 
 .glass-pill {
-  background: rgba(11, 17, 29, 0.84);
-  backdrop-filter: blur(22px) saturate(155%);
-  -webkit-backdrop-filter: blur(22px) saturate(155%);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  box-shadow:
-    0 12px 32px rgba(0, 0, 0, 0.48),
-    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  background: var(--brisa-panel);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid var(--brisa-glass-border);
+  box-shadow: none;
 }
 
 /* Shared spatial panel typography & controls */
@@ -79,20 +79,20 @@
   font-size: 0.6875rem;
   line-height: 1rem;
   font-weight: 600;
-  letter-spacing: 0.11em;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
-  color: rgb(203, 213, 225);
+  color: #71717a;
 }
 
 .brisa-segmented {
-  background: var(--brisa-surface-subtle);
-  border: 1px solid rgba(255, 255, 255, 0.09);
-  border-radius: 9999px;
+  background: var(--brisa-control);
+  border: 1px solid var(--brisa-glass-border);
+  border-radius: 8px;
   padding: 2px;
 }
 
 .brisa-segmented-btn {
-  border-radius: 9999px;
+  border-radius: 6px;
   border: 1px solid transparent;
   font-weight: 500;
   transition:
@@ -103,19 +103,17 @@
 
 .brisa-segmented-btn:focus-visible {
   outline: none;
-  box-shadow:
-    inset 0 0 0 1.5px var(--brisa-focus-ring),
-    0 0 0 1px rgba(56, 189, 248, 0.35);
+  box-shadow: inset 0 0 0 1.5px var(--brisa-focus-ring);
 }
 
 .brisa-icon-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 2rem;
-  height: 2rem;
-  border-radius: 9999px;
-  color: rgb(203, 213, 225);
+  width: 1.875rem;
+  height: 1.875rem;
+  border-radius: 8px;
+  color: #a1a1aa;
   transition:
     background-color 150ms ease,
     color 150ms ease;
@@ -123,41 +121,41 @@
 
 .brisa-icon-btn:hover {
   background-color: var(--brisa-surface-hover);
-  color: #ffffff;
+  color: #fafafa;
 }
 
-/* Subtle custom scrollbars inside floating panels */
+/* Thin obsidian scrollbars inside floating panels */
 .brisa-scroll::-webkit-scrollbar {
   width: 5px;
   height: 5px;
 }
 
 .brisa-scroll::-webkit-scrollbar-track {
-  background: transparent;
+  background: #09090b;
 }
 
 .brisa-scroll::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.25);
-  border-radius: 9999px;
+  background: #27272a;
+  border-radius: 6px;
 }
 
 .brisa-scroll::-webkit-scrollbar-thumb:hover {
-  background: rgba(148, 163, 184, 0.42);
+  background: #3f3f46;
 }
 
-/* MapLibre controls & popups matching glass vocabulary */
+/* MapLibre controls & popups matching obsidian hairline vocabulary */
 .maplibregl-ctrl-bottom-right,
 .maplibregl-ctrl-bottom-left {
   margin: 12px;
 }
 
 .maplibregl-ctrl-group {
-  background: rgba(11, 17, 29, 0.8) !important;
-  backdrop-filter: blur(18px) saturate(150%);
-  -webkit-backdrop-filter: blur(18px) saturate(150%);
-  border: 1px solid rgba(255, 255, 255, 0.12) !important;
-  border-radius: 9999px !important;
-  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45) !important;
+  background: rgba(17, 17, 19, 0.86) !important;
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.08) !important;
+  border-radius: 8px !important;
+  box-shadow: none !important;
   overflow: hidden;
 }
 
@@ -169,7 +167,7 @@
 }
 
 .maplibregl-ctrl-group button:hover {
-  background-color: rgba(255, 255, 255, 0.09) !important;
+  background-color: rgba(255, 255, 255, 0.06) !important;
 }
 
 .maplibregl-ctrl-group button span.maplibregl-ctrl-icon {
@@ -177,32 +175,32 @@
 }
 
 .maplibregl-ctrl-attrib {
-  background: rgba(8, 12, 20, 0.72) !important;
-  color: rgba(203, 213, 225, 0.85) !important;
-  backdrop-filter: blur(10px);
+  background: rgba(17, 17, 19, 0.86) !important;
+  color: #a1a1aa !important;
+  backdrop-filter: blur(12px);
   border: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: 9999px !important;
+  border-radius: 8px !important;
   padding: 2px 10px !important;
   font-size: 10px !important;
 }
 
 .maplibregl-ctrl-attrib a {
-  color: rgba(226, 232, 240, 0.92) !important;
+  color: #fafafa !important;
 }
 
 .maplibregl-popup-content {
-  background: rgba(10, 15, 26, 0.94) !important;
-  color: #e2e8f0 !important;
-  border: 1px solid rgba(255, 255, 255, 0.14) !important;
-  border-radius: 14px !important;
+  background: #111113 !important;
+  color: #fafafa !important;
+  border: 1px solid rgba(255, 255, 255, 0.08) !important;
+  border-radius: 10px !important;
   padding: 10px 12px !important;
-  backdrop-filter: blur(18px);
-  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.65) !important;
+  backdrop-filter: blur(12px);
+  box-shadow: none !important;
 }
 
 .maplibregl-popup-tip {
-  border-top-color: rgba(10, 15, 26, 0.94) !important;
-  border-bottom-color: rgba(10, 15, 26, 0.94) !important;
+  border-top-color: #111113 !important;
+  border-bottom-color: #111113 !important;
 }
 
 @keyframes pulseRing {
@@ -262,41 +260,37 @@
 }
 
 .brisa-slider:focus-visible::-webkit-slider-thumb {
-  box-shadow:
-    0 0 0 4px rgba(56, 189, 248, 0.28),
-    0 0 16px rgba(56, 189, 248, 0.75);
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.25);
 }
 
 .brisa-slider:focus-visible::-moz-range-thumb {
-  box-shadow:
-    0 0 0 4px rgba(56, 189, 248, 0.28),
-    0 0 16px rgba(56, 189, 248, 0.75);
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.25);
 }
 
 .brisa-slider::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  width: 15px;
-  height: 15px;
-  margin-top: -5.5px;
+  width: 14px;
+  height: 14px;
+  margin-top: -5px;
   border-radius: 9999px;
-  background: #38bdf8;
-  border: 2px solid #e0f2fe;
-  box-shadow: 0 0 12px rgba(56, 189, 248, 0.55);
+  background: #fafafa;
+  border: 2px solid #27272a;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
   transition: transform 0.15s ease, box-shadow 0.15s ease;
 }
 
 .brisa-slider::-webkit-slider-thumb:hover {
-  transform: scale(1.12);
-  box-shadow: 0 0 16px rgba(56, 189, 248, 0.75);
+  transform: scale(1.1);
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.16);
 }
 
 .brisa-slider::-moz-range-thumb {
-  width: 15px;
-  height: 15px;
+  width: 14px;
+  height: 14px;
   border-radius: 9999px;
-  background: #38bdf8;
-  border: 2px solid #e0f2fe;
-  box-shadow: 0 0 12px rgba(56, 189, 248, 0.55);
+  background: #fafafa;
+  border: 2px solid #27272a;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
   transition: transform 0.15s ease, box-shadow 0.15s ease;
 }

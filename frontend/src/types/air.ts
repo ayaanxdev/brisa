@@ -206,3 +206,71 @@ export interface AirAdvisoryResponse {
   generation_mode: AdvisoryGenerationMode
   fallback_reason: string | null
 }
+
+export type TravelMode = 'foot' | 'bike'
+
+export type RouteSourceType = 'live_fused' | 'cached' | 'fallback' | 'simulated'
+
+export interface RouteSampledPoint {
+  lat: number
+  lon: number
+  pm25_ug_m3: number
+}
+
+export interface RouteComparisonItem {
+  id: string
+  distance_km: number
+  duration_min: number
+  avg_pm25_ug_m3: number
+  peak_pm25_ug_m3: number
+  inhaled_ug_pm25: number
+  who_daily_dose_pct: number
+  is_fastest: boolean
+  is_cleanest: boolean
+  source_type: RouteSourceType
+  geometry: {
+    type: 'LineString'
+    coordinates: [number, number][]
+  }
+  sampled_points: RouteSampledPoint[]
+}
+
+export interface RouteComparisonResponse {
+  origin: Coordinates
+  destination: Coordinates
+  mode: TravelMode
+  ventilation_l_min: number
+  who_daily_budget_ug: number
+  alternatives_available: boolean
+  fastest_route_id: string
+  cleanest_route_id: string
+  dose_reduction_pct: number
+  extra_duration_min: number
+  source_type: RouteSourceType
+  osrm_cache_hit: boolean
+  attribution: string
+  attribution_url?: string
+  map_fix_url?: string
+  routes: RouteComparisonItem[]
+}
+
+export interface PinnedPlace {
+  id: string
+  label: string
+  lat: number
+  lon: number
+}
+
+export interface GeocodeResult {
+  label: string
+  subtitle: string
+  lat: number
+  lon: number
+}
+
+export interface GeocodeResponse {
+  query: string
+  cache_hit: boolean
+  count: number
+  results: GeocodeResult[]
+}

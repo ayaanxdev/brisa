@@ -95,20 +95,20 @@ export function EvalLabDrawer({
   return (
     <section
       aria-label="API and Eval Lab drawer"
-      className="glass-panel pointer-events-auto flex max-h-full w-[min(calc(100vw-2rem),440px)] flex-col overflow-hidden rounded-3xl text-slate-100"
+      className="glass-panel pointer-events-auto flex max-h-full w-[min(calc(100vw-2rem),440px)] flex-col overflow-hidden rounded-xl text-[#FAFAFA]"
     >
       {/* Header */}
       <div className="flex shrink-0 items-center justify-between gap-3 border-b border-white/[0.08] px-5 py-3.5">
         <div className="flex min-w-0 items-center gap-2">
           <Terminal
             aria-hidden="true"
-            className="h-4 w-4 shrink-0 text-sky-400"
+            className="h-4 w-4 shrink-0 text-[#A1A1AA]"
           />
-          <h2 className="truncate text-xs font-semibold uppercase tracking-[0.11em] text-slate-100">
+          <h2 className="truncate text-xs font-semibold uppercase tracking-[0.11em] text-[#FAFAFA]">
             API &amp; Eval Lab
           </h2>
           {health && (
-            <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-emerald-400/30 bg-emerald-400/12 px-2 py-0.5 text-[10px] font-medium text-emerald-200">
+            <span className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-emerald-500/20 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-400">
               <span
                 aria-hidden="true"
                 className="h-1.5 w-1.5 rounded-full bg-emerald-400"
@@ -152,8 +152,8 @@ export function EvalLabDrawer({
                   onClick={() => onModeChange(item.id)}
                   className={`brisa-segmented-btn px-2.5 py-1 ${
                     active
-                      ? 'border-sky-400/45 bg-sky-500/24 text-sky-100'
-                      : 'text-slate-300 hover:text-white'
+                      ? 'border-white/[0.14] bg-white/[0.08] text-[#FAFAFA]'
+                      : 'text-[#A1A1AA] hover:bg-white/[0.06] hover:text-[#FAFAFA]'
                   }`}
                 >
                   {item.label}
@@ -162,13 +162,13 @@ export function EvalLabDrawer({
             })}
           </div>
 
-          <span className="text-[11px] text-slate-300">
+          <span className="text-[11px] text-[#71717A]">
             Tiles:{' '}
             <span
               className={
                 mapStyleStatus === 'openfreemap'
-                  ? 'font-medium text-emerald-300'
-                  : 'font-medium text-amber-300'
+                  ? 'font-medium text-emerald-400'
+                  : 'font-medium text-amber-400'
               }
             >
               {mapStyleStatus === 'openfreemap'
@@ -182,10 +182,10 @@ export function EvalLabDrawer({
         <div className="shrink-0 space-y-2.5 border-b border-white/[0.08] px-5 py-3.5">
           <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
             <span className="brisa-section-label inline-flex items-center gap-1.5">
-              <Play aria-hidden="true" className="h-3 w-3 text-sky-400" />
+              <Play aria-hidden="true" className="h-3 w-3 text-[#A1A1AA]" />
               {BRAND.stressLabTitle}
             </span>
-            <span className="text-[11px] text-slate-300/85">
+            <span className="text-[11px] text-[#71717A]">
               {activePreset ? activePreset.summary : 'One-click stress-test preset'}
             </span>
           </div>
@@ -203,10 +203,10 @@ export function EvalLabDrawer({
                   aria-pressed={active}
                   onClick={() => onSelectPreset(preset.id)}
                   title={preset.summary}
-                  className={`min-h-[28px] rounded-full border px-3 py-1 text-[11px] font-medium transition-colors ${
+                  className={`min-h-[28px] rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors ${
                     active
-                      ? 'border-sky-400/50 bg-sky-500/24 text-sky-100'
-                      : 'border-white/[0.11] bg-white/[0.04] text-slate-200 hover:bg-white/[0.1] hover:text-white'
+                      ? 'border-white/[0.14] bg-white/[0.08] text-[#FAFAFA]'
+                      : 'border-white/[0.08] bg-[#18181B] text-[#A1A1AA] hover:bg-white/[0.06] hover:text-[#FAFAFA]'
                   }`}
                 >
                   {preset.name}
@@ -226,18 +226,18 @@ export function EvalLabDrawer({
               >
                 <ShieldCheck
                   aria-hidden="true"
-                  className="h-3.5 w-3.5 text-emerald-400"
+                  className="h-3.5 w-3.5 text-[#A1A1AA]"
                 />
                 {BRAND.advisoryEvalTitle}
               </span>
-              <span className="tabular-nums text-[11px] text-slate-300">
+              <span className="tabular-nums text-[11px] text-[#71717A]">
                 {evalSummary.total_cases} cases · {evalSummary.languages.length}{' '}
                 langs ·{' '}
                 <span
                   className={
                     evalSummarySource === 'live'
-                      ? 'font-medium text-emerald-300'
-                      : 'font-medium text-sky-300'
+                      ? 'font-medium text-emerald-400'
+                      : 'font-medium text-[#A1A1AA]'
                   }
                 >
                   {evalSummarySource === 'live' ? 'Live JSON' : 'Verified Suite'}
@@ -246,34 +246,34 @@ export function EvalLabDrawer({
             </div>
             <div className="grid grid-cols-3 gap-3 tabular-nums">
               <div>
-                <div className="text-[10px] uppercase tracking-wider text-slate-300/80">
+                <div className="text-[11px] uppercase tracking-wider text-[#71717A]">
                   Slot Pass
                 </div>
-                <div className="mt-0.5 text-xs font-semibold text-emerald-300">
+                <div className="mt-0.5 text-xs font-semibold text-emerald-400">
                   {(evalSummary.slot_verifier_pass_rate * 100).toFixed(0)}%{' '}
-                  <span className="font-normal text-slate-300/85">
+                  <span className="font-normal text-[#71717A]">
                     ({evalSummary.grounded_pass_count}/
                     {evalSummary.grounded_cases})
                   </span>
                 </div>
               </div>
               <div>
-                <div className="text-[10px] uppercase tracking-wider text-slate-300/80">
+                <div className="text-[11px] uppercase tracking-wider text-[#71717A]">
                   Adversarial Catch
                 </div>
-                <div className="mt-0.5 text-xs font-semibold text-sky-300">
+                <div className="mt-0.5 text-xs font-semibold text-[#FAFAFA]">
                   {(evalSummary.adversarial_catch_rate * 100).toFixed(0)}%{' '}
-                  <span className="font-normal text-slate-300/85">
+                  <span className="font-normal text-[#71717A]">
                     ({evalSummary.adversarial_caught_count}/
                     {evalSummary.adversarial_cases})
                   </span>
                 </div>
               </div>
               <div className="text-right">
-                <div className="text-[10px] uppercase tracking-wider text-slate-300/80">
+                <div className="text-[11px] uppercase tracking-wider text-[#71717A]">
                   p50 / Mean
                 </div>
-                <div className="mt-0.5 text-xs font-medium text-slate-100">
+                <div className="mt-0.5 text-xs font-medium text-[#FAFAFA]">
                   {evalSummary.latency_ms.p50.toFixed(2)}/
                   {evalSummary.latency_ms.mean.toFixed(2)} ms
                 </div>
@@ -317,7 +317,7 @@ export function EvalLabDrawer({
                             : 'text-rose-400'
                       }`}
                     />
-                    <span className="truncate font-mono text-[11px] text-slate-200">
+                    <span className="truncate font-mono text-[11px] text-zinc-200">
                       {formatTelemetryEndpoint(t.endpoint)}
                     </span>
                   </div>
@@ -325,24 +325,24 @@ export function EvalLabDrawer({
                 <div className="flex shrink-0 items-center gap-2">
                   {t.cacheHit != null && (
                     <span
-                      className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase ${
+                      className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-semibold uppercase ${
                         t.cacheHit
-                          ? 'bg-emerald-400/18 text-emerald-200'
-                          : 'bg-white/10 text-slate-200'
+                          ? 'border-emerald-500/20 bg-emerald-500/10 text-emerald-400'
+                          : 'border-white/[0.08] bg-[#18181B] text-[#A1A1AA]'
                       }`}
                     >
                       <Database aria-hidden="true" className="h-2.5 w-2.5" />
                       {t.cacheHit ? 'HIT' : 'MISS'}
                     </span>
                   )}
-                  <span className="text-slate-300">{t.latencyMs} ms</span>
+                  <span className="text-[#71717A]">{t.latencyMs} ms</span>
                   <span
-                    className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase ${
+                    className={`rounded-md border px-2 py-0.5 text-[10px] font-semibold uppercase ${
                       t.status === 'live'
-                        ? 'bg-emerald-500/22 text-emerald-200'
+                        ? 'border-emerald-500/20 bg-emerald-500/10 text-emerald-400'
                         : t.status === 'sample'
-                          ? 'bg-amber-500/22 text-amber-100'
-                          : 'bg-rose-500/22 text-rose-200'
+                          ? 'border-amber-500/20 bg-amber-500/10 text-amber-400'
+                          : 'border-rose-500/20 bg-rose-500/10 text-rose-400'
                     }`}
                   >
                     {t.status}
@@ -369,8 +369,8 @@ export function EvalLabDrawer({
               onClick={() => setActiveTab('air')}
               className={`min-h-[30px] border-b-2 py-1 font-medium transition-colors ${
                 activeTab === 'air'
-                  ? 'border-sky-400 text-sky-200'
-                  : 'border-transparent text-slate-300 hover:text-white'
+                  ? 'border-[#FAFAFA] text-[#FAFAFA]'
+                  : 'border-transparent text-[#A1A1AA] hover:text-[#FAFAFA]'
               }`}
             >
               /air/current
@@ -384,8 +384,8 @@ export function EvalLabDrawer({
               onClick={() => setActiveTab('hotspots')}
               className={`min-h-[30px] border-b-2 py-1 font-medium transition-colors ${
                 activeTab === 'hotspots'
-                  ? 'border-sky-400 text-sky-200'
-                  : 'border-transparent text-slate-300 hover:text-white'
+                  ? 'border-[#FAFAFA] text-[#FAFAFA]'
+                  : 'border-transparent text-[#A1A1AA] hover:text-[#FAFAFA]'
               }`}
             >
               /hotspots ({hotspots?.count ?? 0})
@@ -395,7 +395,7 @@ export function EvalLabDrawer({
           <button
             type="button"
             onClick={handleCopy}
-            className="inline-flex min-h-[28px] items-center gap-1.5 rounded-full border border-white/[0.1] bg-white/[0.06] px-3 py-1 text-[11px] font-medium text-slate-200 transition-colors hover:bg-white/[0.14] hover:text-white"
+            className="inline-flex min-h-[28px] items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#18181B] px-3 py-1 text-[11px] font-medium text-[#A1A1AA] transition-colors hover:bg-white/[0.06] hover:text-[#FAFAFA]"
           >
             {copied ? (
               <>
@@ -421,13 +421,13 @@ export function EvalLabDrawer({
           aria-labelledby={
             activeTab === 'air' ? 'eval-tab-air' : 'eval-tab-hotspots'
           }
-          className="brisa-scroll min-h-[180px] flex-1 overflow-auto bg-slate-950/55 p-4 font-mono text-[11px] leading-relaxed text-slate-200"
+          className="brisa-scroll min-h-[180px] flex-1 overflow-auto bg-[#09090B]/90 p-4 font-mono text-[11px] leading-relaxed text-zinc-200"
         >
           {jsonPayload || '// Waiting for payload'}
         </pre>
       </div>
 
-      <div className="flex shrink-0 items-center justify-between gap-3 border-t border-white/[0.08] px-5 py-2.5 text-[11px] text-slate-300">
+      <div className="flex shrink-0 items-center justify-between gap-3 border-t border-white/[0.07] px-5 py-2.5 text-[11px] text-zinc-400">
         <span className="truncate font-mono">{DISPLAY_API_BASE}</span>
         <span className="inline-flex shrink-0 items-center gap-1">
           <ChevronDown aria-hidden="true" className="h-3.5 w-3.5" />

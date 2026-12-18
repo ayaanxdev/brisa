@@ -16,6 +16,8 @@ _CACHE_TABLES = frozenset(
         "openaq_station_cache",
         "firms_hotspot_cache",
         "advisory_cache",
+        "osrm_cache",
+        "geocode_cache",
     }
 )
 
@@ -149,6 +151,34 @@ def init_db() -> None:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_advisory_fetched_at "
             "ON advisory_cache(fetched_at);"
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS osrm_cache (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                cache_key TEXT NOT NULL UNIQUE,
+                payload_json TEXT NOT NULL,
+                fetched_at TEXT NOT NULL
+            );
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_osrm_fetched_at "
+            "ON osrm_cache(fetched_at);"
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS geocode_cache (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                cache_key TEXT NOT NULL UNIQUE,
+                payload_json TEXT NOT NULL,
+                fetched_at TEXT NOT NULL
+            );
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_geocode_fetched_at "
+            "ON geocode_cache(fetched_at);"
         )
         conn.commit()
     finally:

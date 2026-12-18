@@ -244,6 +244,31 @@ def _save_cached_payload(
         )
 
 
+def get_cached_open_meteo_bundle(
+    lat: float,
+    lon: float,
+    *,
+    cache_minutes: int = 20,
+) -> dict[str, Any] | None:
+    """Return a fresh cached Open-Meteo bundle for the 2-decimal cell, if present."""
+    r_lat, r_lon = grid_cell(lat, lon)
+    cache_key = f"om:{r_lat:.2f}:{r_lon:.2f}"
+    cached = _get_cached_payload(cache_key, cache_minutes)
+    if cached is not None:
+        return {**cached, "cache_hit": True}
+    return None
+
+
+def has_cached_open_meteo(
+    lat: float,
+    lon: float,
+    *,
+    cache_minutes: int = 20,
+) -> bool:
+    """Return True if the 2-decimal grid cell already has a fresh SQLite snapshot."""
+    return get_cached_open_meteo_bundle(lat, lon, cache_minutes=cache_minutes) is not None
+
+
 async def fetch_open_meteo_bundle(
     lat: float,
     lon: float,

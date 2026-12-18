@@ -6,11 +6,16 @@ import type {
   CurrentAirResponse,
   DataSourceMode,
   EndpointTelemetry,
+  GeocodeResponse,
+  GeocodeResult,
   HealthResponse,
   HotspotsResponse,
+  RouteComparisonItem,
+  RouteComparisonResponse,
+  TravelMode,
 } from '../types/air'
-import { buildSampleData } from '../data/samples'
-import { isWithinUpwindCone } from './geo'
+import { buildSampleData, buildSampleRouteComparison } from '../data/samples'
+import { haversineKm, isWithinUpwindCone } from './geo'
 
 const configuredApiBase = import.meta.env.VITE_API_BASE_URL?.trim()
 const hasExplicitApiBase = Boolean(configuredApiBase)
@@ -44,7 +49,19 @@ const AIR_TIMEOUT_MS = 10_000
 const ADVISORY_TIMEOUT_MS = 10_000
 const HOTSPOTS_TIMEOUT_MS = 8_000
 const HEALTH_TIMEOUT_MS = 3_000
+const ROUTE_TIMEOUT_MS = 12_000
+const GEOCODE_TIMEOUT_MS = 5_000
 const WARMUP_HEALTH_TIMEOUT_MS = 45_000
+
+export class ApiHttpError extends Error {
+  status: number
+
+  constructor(status: number, message: string) {
+    super(message)
+    this.name = 'ApiHttpError'
+    this.status = status
+  }
+}
 
 export async function pingBackendHealth(
   signal?: AbortSignal,
@@ -92,7 +109,16 @@ async function fetchJsonWithTiming<T>(
       signal: reqController.signal,
     })
     if (!res.ok) {
-      throw new Error(`HTTP ${res.status} ${res.statusText}`)
+      let detailMsg = `HTTP ${res.status} ${res.statusText}`.trim()
+      try {
+        const errBody = (await res.json()) as Record<string, unknown>
+        if (typeof errBody?.detail === 'string' && errBody.detail.trim()) {
+          detailMsg = errBody.detail.trim()
+        }
+      } catch {
+        // Ignore non-JSON error bodies
+      }
+      throw new ApiHttpError(res.status, detailMsg)
     }
     const data = (await res.json()) as T
     const latencyMs = Math.round(performance.now() - start)
@@ -638,4 +664,262 @@ export async function queryClaimGuardEvalSummary(
   } catch {
     return null
   }
+}
+
+function isValidCoordinates(value: unknown): value is { lat: number; lon: number } {
+  if (typeof value !== 'object' || value === null) return false
+  const rec = value as Record<string, unknown>
+  return (
+    isFiniteNumber(rec.lat) &&
+    rec.lat >= -90 &&
+    rec.lat <= 90 &&
+    isFiniteNumber(rec.lon) &&
+    rec.lon >= -180 &&
+    rec.lon <= 180
+  )
+}
+
+function isValidRouteItem(value: unknown): value is RouteComparisonItem {
+  if (typeof value !== 'object' || value === null) return false
+  const rec = value as Record<string, unknown>
+  if (
+    typeof rec.id !== 'string' ||
+    !isFiniteNumber(rec.distance_km) ||
+    rec.distance_km <= 0 ||
+    !isFiniteNumber(rec.duration_min) ||
+    rec.duration_min <= 0 ||
+    !isFiniteNumber(rec.avg_pm25_ug_m3) ||
+    rec.avg_pm25_ug_m3 < 0 ||
+    !isFiniteNumber(rec.peak_pm25_ug_m3) ||
+    rec.peak_pm25_ug_m3 < 0 ||
+    !isFiniteNumber(rec.inhaled_ug_pm25) ||
+    rec.inhaled_ug_pm25 < 0 ||
+    !isFiniteNumber(rec.who_daily_dose_pct) ||
+    rec.who_daily_dose_pct < 0 ||
+    typeof rec.is_fastest !== 'boolean' ||
+    typeof rec.is_cleanest !== 'boolean' ||
+    (rec.source_type !== 'live_fused' &&
+      rec.source_type !== 'cached' &&
+      rec.source_type !== 'fallback' &&
+      rec.source_type !== 'simulated')
+  ) {
+    return false
+  }
+  const geom = rec.geometry
+  if (typeof geom !== 'object' || geom === null) return false
+  const geomRec = geom as Record<string, unknown>
+  if (
+    geomRec.type !== 'LineString' ||
+    !Array.isArray(geomRec.coordinates) ||
+    geomRec.coordinates.length < 2
+  ) {
+    return false
+  }
+  for (const pt of geomRec.coordinates) {
+    if (
+      !Array.isArray(pt) ||
+      pt.length < 2 ||
+      !isFiniteNumber(pt[0]) ||
+      !isFiniteNumber(pt[1])
+    ) {
+      return false
+    }
+  }
+  if (!Array.isArray(rec.sampled_points) || rec.sampled_points.length === 0) {
+    return false
+  }
+  for (const sp of rec.sampled_points) {
+    if (typeof sp !== 'object' || sp === null) return false
+    const spRec = sp as Record<string, unknown>
+    if (
+      !isFiniteNumber(spRec.lat) ||
+      !isFiniteNumber(spRec.lon) ||
+      !isFiniteNumber(spRec.pm25_ug_m3) ||
+      spRec.pm25_ug_m3 < 0
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+export function isValidRouteComparisonResponse(
+  data: unknown,
+): data is RouteComparisonResponse {
+  if (typeof data !== 'object' || data === null) return false
+  const rec = data as Record<string, unknown>
+  if (
+    !isValidCoordinates(rec.origin) ||
+    !isValidCoordinates(rec.destination) ||
+    (rec.mode !== 'foot' && rec.mode !== 'bike') ||
+    !isFiniteNumber(rec.ventilation_l_min) ||
+    !isFiniteNumber(rec.who_daily_budget_ug) ||
+    typeof rec.alternatives_available !== 'boolean' ||
+    typeof rec.fastest_route_id !== 'string' ||
+    typeof rec.cleanest_route_id !== 'string' ||
+    !isFiniteNumber(rec.dose_reduction_pct) ||
+    !isFiniteNumber(rec.extra_duration_min) ||
+    typeof rec.attribution !== 'string' ||
+    !Array.isArray(rec.routes) ||
+    rec.routes.length === 0
+  ) {
+    return false
+  }
+  return rec.routes.every((route) => isValidRouteItem(route))
+}
+
+export interface RouteComparisonFetchResult {
+  data: RouteComparisonResponse
+  isSimulatedFallback: boolean
+  liveError: string | null
+}
+
+export async function queryRouteComparison(params: {
+  originLat: number
+  originLon: number
+  destLat: number
+  destLon: number
+  travelMode: TravelMode
+  mode: DataSourceMode
+  presetId?: CrisisPresetId | null
+  signal?: AbortSignal
+}): Promise<RouteComparisonFetchResult> {
+  const {
+    originLat,
+    originLon,
+    destLat,
+    destLon,
+    travelMode,
+    mode,
+    presetId,
+    signal,
+  } = params
+
+  const straightKm = haversineKm(originLat, originLon, destLat, destLon)
+  if (straightKm < 0.1) {
+    throw new ApiHttpError(
+      422,
+      'Point A and Point B must be at least 100 meters apart.',
+    )
+  }
+  if (straightKm > 25.0) {
+    throw new ApiHttpError(
+      422,
+      'Corridor exceeds the 25 km limit for walking and cycling comparisons.',
+    )
+  }
+
+  if (mode === 'sample') {
+    return {
+      data: buildSampleRouteComparison(
+        originLat,
+        originLon,
+        destLat,
+        destLon,
+        travelMode,
+        presetId,
+      ),
+      isSimulatedFallback: true,
+      liveError: null,
+    }
+  }
+
+  const oLat = Number(originLat.toFixed(5))
+  const oLon = Number(originLon.toFixed(5))
+  const dLat = Number(destLat.toFixed(5))
+  const dLon = Number(destLon.toFixed(5))
+  const path =
+    `/routes/compare?origin_lat=${oLat}&origin_lon=${oLon}` +
+    `&dest_lat=${dLat}&dest_lon=${dLon}&mode=${travelMode}`
+
+  try {
+    const { data } = await fetchJsonWithTiming<unknown>(
+      path,
+      ROUTE_TIMEOUT_MS,
+      signal,
+    )
+    if (!isValidRouteComparisonResponse(data)) {
+      throw new Error('Route comparison response failed payload validation.')
+    }
+    return {
+      data,
+      isSimulatedFallback: false,
+      liveError: null,
+    }
+  } catch (err) {
+    if (signal?.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+      throw err
+    }
+    if (err instanceof ApiHttpError && err.status === 422) {
+      throw err
+    }
+    const errMsg =
+      err instanceof Error ? err.message : 'Clean-air routing service unreachable.'
+    if (mode === 'live') {
+      throw new Error(errMsg)
+    }
+    return {
+      data: buildSampleRouteComparison(
+        originLat,
+        originLon,
+        destLat,
+        destLon,
+        travelMode,
+        presetId,
+      ),
+      isSimulatedFallback: true,
+      liveError: errMsg,
+    }
+  }
+}
+
+export async function searchGeocodePlaces(params: {
+  query: string
+  lat?: number | null
+  lon?: number | null
+  limit?: number
+  signal?: AbortSignal
+}): Promise<GeocodeResult[]> {
+  const trimmed = params.query.trim().replace(/\s+/g, ' ')
+  if (trimmed.length < 2) return []
+
+  const search = new URLSearchParams()
+  search.set('q', trimmed.slice(0, 120))
+  search.set('limit', String(Math.min(5, Math.max(1, params.limit ?? 5))))
+  if (
+    params.lat != null &&
+    params.lon != null &&
+    Number.isFinite(params.lat) &&
+    Number.isFinite(params.lon)
+  ) {
+    search.set('lat', params.lat.toFixed(4))
+    search.set('lon', params.lon.toFixed(4))
+  }
+
+  const { data } = await fetchJsonWithTiming<unknown>(
+    `/geocode?${search.toString()}`,
+    GEOCODE_TIMEOUT_MS,
+    params.signal,
+  )
+  if (
+    typeof data !== 'object' ||
+    data === null ||
+    !Array.isArray((data as GeocodeResponse).results)
+  ) {
+    return []
+  }
+
+  return (data as GeocodeResponse).results.filter(
+    (item): item is GeocodeResult =>
+      typeof item === 'object' &&
+      item !== null &&
+      typeof item.label === 'string' &&
+      typeof item.subtitle === 'string' &&
+      isFiniteNumber(item.lat) &&
+      isFiniteNumber(item.lon) &&
+      item.lat >= -90 &&
+      item.lat <= 90 &&
+      item.lon >= -180 &&
+      item.lon <= 180,
+  )
 }

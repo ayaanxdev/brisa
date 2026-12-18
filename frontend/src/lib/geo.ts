@@ -1,5 +1,11 @@
 const EARTH_RADIUS_KM = 6371.0
 
+export function normalizeLon(lon: number): number {
+  if (!Number.isFinite(lon)) return 0
+  if (lon === 180) return 180
+  return ((((lon + 180) % 360) + 360) % 360) - 180
+}
+
 const toRad = (deg: number) => (deg * Math.PI) / 180
 const toDeg = (rad: number) => (rad * 180) / Math.PI
 
