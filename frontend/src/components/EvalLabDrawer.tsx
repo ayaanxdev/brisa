@@ -162,7 +162,7 @@ export function EvalLabDrawer({
             })}
           </div>
 
-          <span className="text-[11px] text-[#71717A]">
+          <span className="text-[11px] text-[#8E95A2]">
             Tiles:{' '}
             <span
               className={
@@ -185,7 +185,7 @@ export function EvalLabDrawer({
               <Play aria-hidden="true" className="h-3 w-3 text-[#A1A1AA]" />
               {BRAND.stressLabTitle}
             </span>
-            <span className="text-[11px] text-[#71717A]">
+            <span className="text-[11px] text-[#8E95A2]">
               {activePreset ? activePreset.summary : 'One-click stress-test preset'}
             </span>
           </div>
@@ -230,7 +230,7 @@ export function EvalLabDrawer({
                 />
                 {BRAND.advisoryEvalTitle}
               </span>
-              <span className="tabular-nums text-[11px] text-[#71717A]">
+              <span className="tabular-nums text-[11px] text-[#8E95A2]">
                 {evalSummary.total_cases} cases · {evalSummary.languages.length}{' '}
                 langs ·{' '}
                 <span
@@ -246,31 +246,31 @@ export function EvalLabDrawer({
             </div>
             <div className="grid grid-cols-3 gap-3 tabular-nums">
               <div>
-                <div className="text-[11px] uppercase tracking-wider text-[#71717A]">
+                <div className="text-[11px] uppercase tracking-wider text-[#8E95A2]">
                   Slot Pass
                 </div>
                 <div className="mt-0.5 text-xs font-semibold text-emerald-400">
                   {(evalSummary.slot_verifier_pass_rate * 100).toFixed(0)}%{' '}
-                  <span className="font-normal text-[#71717A]">
+                  <span className="font-normal text-[#8E95A2]">
                     ({evalSummary.grounded_pass_count}/
                     {evalSummary.grounded_cases})
                   </span>
                 </div>
               </div>
               <div>
-                <div className="text-[11px] uppercase tracking-wider text-[#71717A]">
+                <div className="text-[11px] uppercase tracking-wider text-[#8E95A2]">
                   Adversarial Catch
                 </div>
                 <div className="mt-0.5 text-xs font-semibold text-[#FAFAFA]">
                   {(evalSummary.adversarial_catch_rate * 100).toFixed(0)}%{' '}
-                  <span className="font-normal text-[#71717A]">
+                  <span className="font-normal text-[#8E95A2]">
                     ({evalSummary.adversarial_caught_count}/
                     {evalSummary.adversarial_cases})
                   </span>
                 </div>
               </div>
               <div className="text-right">
-                <div className="text-[11px] uppercase tracking-wider text-[#71717A]">
+                <div className="text-[11px] uppercase tracking-wider text-[#8E95A2]">
                   p50 / Mean
                 </div>
                 <div className="mt-0.5 text-xs font-medium text-[#FAFAFA]">
@@ -325,19 +325,19 @@ export function EvalLabDrawer({
                 <div className="flex shrink-0 items-center gap-2">
                   {t.cacheHit != null && (
                     <span
-                      className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-semibold uppercase ${
+                      className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-semibold ${
                         t.cacheHit
                           ? 'border-emerald-500/20 bg-emerald-500/10 text-emerald-400'
                           : 'border-white/[0.08] bg-[#18181B] text-[#A1A1AA]'
                       }`}
                     >
                       <Database aria-hidden="true" className="h-2.5 w-2.5" />
-                      {t.cacheHit ? 'HIT' : 'MISS'}
+                      {t.cacheHit ? 'Cache hit' : 'Cache miss'}
                     </span>
                   )}
-                  <span className="text-[#71717A]">{t.latencyMs} ms</span>
+                  <span className="text-[#8E95A2]">{t.latencyMs} ms</span>
                   <span
-                    className={`rounded-md border px-2 py-0.5 text-[10px] font-semibold uppercase ${
+                    className={`rounded-md border px-2 py-0.5 text-[10px] font-semibold ${
                       t.status === 'live'
                         ? 'border-emerald-500/20 bg-emerald-500/10 text-emerald-400'
                         : t.status === 'sample'
@@ -345,7 +345,11 @@ export function EvalLabDrawer({
                           : 'border-rose-500/20 bg-rose-500/10 text-rose-400'
                     }`}
                   >
-                    {t.status}
+                    {t.status === 'live'
+                      ? 'Live'
+                      : t.status === 'sample'
+                        ? 'Sample'
+                        : 'Error'}
                   </span>
                 </div>
               </div>

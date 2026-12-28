@@ -9,6 +9,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
 APP_NAME = "Brisa"
+APP_VERSION = "1.5.0"
 APP_TAGLINE = "Spatial Air Quality & Plume Provenance"
 APP_DOMAIN = "brisa.example"
 APP_SERVICE_SLUG = "brisa-backend"
@@ -35,6 +36,12 @@ class Settings(BaseSettings):
     )
     trust_proxy_headers: bool = True
     trusted_proxy_hops: int = 1
+    air_rate_limit_requests: int = 60
+    air_rate_limit_window_seconds: int = 60
+    hotspots_rate_limit_requests: int = 60
+    hotspots_rate_limit_window_seconds: int = 60
+    routes_rate_limit_requests: int = 20
+    routes_rate_limit_window_seconds: int = 60
     advisory_rate_limit_requests: int = 20
     advisory_rate_limit_window_seconds: int = 60
     rate_limit_max_tracked_ips: int = 4096
@@ -43,7 +50,7 @@ class Settings(BaseSettings):
     max_post_body_bytes: int = 32 * 1024
     osrm_foot_base_url: str = "https://routing.openstreetmap.de/routed-foot"
     osrm_bike_base_url: str = "https://routing.openstreetmap.de/routed-bike"
-    osrm_user_agent: str = "BrisaAirQuality/1.5 (+https://github.com/ayaanxdev/brisa)"
+    osrm_user_agent: str = f"BrisaAirQuality/{APP_VERSION} (+https://github.com/ayaanxdev/brisa)"
     osrm_timeout_seconds: float = 6.0
     osrm_min_interval_seconds: float = 1.0
     osrm_cache_minutes: int = 30

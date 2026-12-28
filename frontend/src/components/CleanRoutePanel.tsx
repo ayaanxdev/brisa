@@ -78,24 +78,24 @@ function getSourceBadge(
   if (!routeData) return null
   if (routeData.source_type === 'simulated' || isSimulatedFallback) {
     return {
-      label: 'SIMULATED CORRIDOR',
+      label: 'Simulated corridor',
       className: 'border-amber-500/20 bg-amber-500/10 text-amber-400',
     }
   }
   if (routeData.source_type === 'live_fused') {
     return {
-      label: 'LIVE FUSED',
+      label: 'Live fused',
       className: 'border-emerald-500/20 bg-emerald-500/10 text-emerald-400',
     }
   }
   if (routeData.source_type === 'cached') {
     return {
-      label: 'CACHED',
+      label: 'Cached',
       className: 'border-white/[0.08] bg-[#18181B] text-[#A1A1AA]',
     }
   }
   return {
-    label: 'REGIONAL EST',
+    label: 'Regional est',
     className: 'border-white/[0.08] bg-[#18181B] text-[#A1A1AA]',
   }
 }
@@ -286,7 +286,7 @@ function PlaceSearchInput({
   return (
     <div ref={containerRef} className="relative">
       <div className="flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#09090B] px-2.5 py-1.5 focus-within:border-white/[0.14]">
-        <Search aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-[#71717A]" />
+        <Search aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-[#8E95A2]" />
         <input
           type="text"
           value={query}
@@ -326,12 +326,12 @@ function PlaceSearchInput({
           aria-autocomplete="list"
           aria-expanded={Boolean(showMenu)}
           aria-controls={showMenu ? listboxId : undefined}
-          className="min-w-0 flex-1 bg-transparent text-xs text-[#FAFAFA] placeholder:text-[#71717A] focus:outline-none"
+          className="min-w-0 flex-1 bg-transparent text-xs text-[#FAFAFA] placeholder:text-[#8E95A2] focus:outline-none"
         />
         {searching ? (
           <Loader2
             aria-hidden="true"
-            className="h-3.5 w-3.5 shrink-0 animate-spin text-[#71717A]"
+            className="h-3.5 w-3.5 shrink-0 animate-spin text-[#8E95A2]"
           />
         ) : query ? (
           <button
@@ -343,7 +343,7 @@ function PlaceSearchInput({
               setOpenDropdown(false)
             }}
             aria-label={`Clear ${ariaLabel}`}
-            className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-[#71717A] hover:text-[#FAFAFA]"
+            className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-[#8E95A2] hover:text-[#FAFAFA]"
           >
             <X aria-hidden="true" className="h-3 w-3" />
           </button>
@@ -358,7 +358,7 @@ function PlaceSearchInput({
           className="brisa-scroll absolute left-0 right-0 top-full z-30 mt-1 max-h-48 overflow-y-auto rounded-lg border border-white/[0.12] bg-[#111113] py-1"
         >
           {searching && results.length === 0 && (
-            <li className="px-3 py-2 text-[11px] text-[#71717A]">
+            <li className="px-3 py-2 text-[11px] text-[#8E95A2]">
               Searching global places...
             </li>
           )}
@@ -368,7 +368,7 @@ function PlaceSearchInput({
             </li>
           )}
           {!searching && !searchError && results.length === 0 && (
-            <li className="px-3 py-2 text-[11px] text-[#71717A]">
+            <li className="px-3 py-2 text-[11px] text-[#8E95A2]">
               No matching places found.
             </li>
           )}
@@ -393,12 +393,12 @@ function PlaceSearchInput({
                       {item.label}
                     </div>
                     {item.subtitle && (
-                      <div className="truncate text-[11px] text-[#71717A]">
+                      <div className="truncate text-[11px] text-[#8E95A2]">
                         {item.subtitle}
                       </div>
                     )}
                   </div>
-                  <span className="shrink-0 pt-0.5 text-[10px] text-[#71717A] tabular-nums">
+                  <span className="shrink-0 pt-0.5 text-[10px] text-[#8E95A2] tabular-nums">
                     {item.lat.toFixed(2)}, {item.lon.toFixed(2)}
                   </span>
                 </button>
@@ -570,7 +570,7 @@ export function CleanRoutePanel({
                   A
                 </span>
                 <div className="min-w-0">
-                  <div className="text-[11px] uppercase tracking-wider text-[#71717A]">
+                  <div className="text-[11px] uppercase tracking-wider text-[#8E95A2]">
                     Origin
                   </div>
                   <div className="truncate text-xs text-[#FAFAFA] tabular-nums">
@@ -607,12 +607,12 @@ export function CleanRoutePanel({
                   B
                 </span>
                 <div className="min-w-0">
-                  <div className="text-[11px] uppercase tracking-wider text-[#71717A]">
+                  <div className="text-[11px] uppercase tracking-wider text-[#8E95A2]">
                     Destination
                   </div>
                   <div
                     className={`truncate text-xs tabular-nums ${
-                      destination ? 'text-[#FAFAFA]' : 'text-[#71717A]'
+                      destination ? 'text-[#FAFAFA]' : 'text-[#8E95A2]'
                     }`}
                   >
                     {destination
@@ -644,7 +644,7 @@ export function CleanRoutePanel({
 
           {/* Pinned Place & Current Coordinate Quick-Picks */}
           <div className="flex flex-wrap items-center gap-1.5 pt-1">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-[#71717A]">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-[#8E95A2]">
               Set {quickPickTarget === 'origin' ? 'A' : 'B'}:
             </span>
             <button
@@ -798,34 +798,34 @@ export function CleanRoutePanel({
 
                       <div className="mt-2.5 grid grid-cols-3 gap-2 border-t border-white/[0.08] pt-2.5 text-xs tabular-nums">
                         <div>
-                          <div className="text-[11px] uppercase tracking-wider text-[#71717A]">
+                          <div className="text-[11px] uppercase tracking-wider text-[#8E95A2]">
                             Avg PM2.5
                           </div>
                           <div className="mt-0.5 font-semibold text-[#FAFAFA]">
                             {route.avg_pm25_ug_m3.toFixed(1)}{' '}
-                            <span className="text-[11px] font-normal text-[#71717A]">
+                            <span className="text-[11px] font-normal text-[#8E95A2]">
                               µg/m³
                             </span>
                           </div>
                         </div>
                         <div>
-                          <div className="text-[11px] uppercase tracking-wider text-[#71717A]">
+                          <div className="text-[11px] uppercase tracking-wider text-[#8E95A2]">
                             Peak PM2.5
                           </div>
                           <div className="mt-0.5 font-semibold text-[#FAFAFA]">
                             {route.peak_pm25_ug_m3.toFixed(1)}{' '}
-                            <span className="text-[11px] font-normal text-[#71717A]">
+                            <span className="text-[11px] font-normal text-[#8E95A2]">
                               µg/m³
                             </span>
                           </div>
                         </div>
                         <div>
-                          <div className="text-[11px] uppercase tracking-wider text-[#71717A]">
+                          <div className="text-[11px] uppercase tracking-wider text-[#8E95A2]">
                             Inhaled
                           </div>
                           <div className="mt-0.5 font-semibold text-[#FAFAFA]">
                             {route.inhaled_ug_pm25.toFixed(1)}{' '}
-                            <span className="text-[11px] font-normal text-[#71717A]">
+                            <span className="text-[11px] font-normal text-[#8E95A2]">
                               µg
                             </span>
                           </div>
@@ -835,7 +835,7 @@ export function CleanRoutePanel({
                       <div className="mt-2.5 space-y-1">
                         <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums">
                           <span
-                            className="text-[#71717A]"
+                            className="text-[#8E95A2]"
                             title="Modeled 24h Reference (300 µg; WHO 15 µg/m³ × assumed 20 m³/day)"
                           >
                             Modeled 24h Ref (300 µg; WHO 15 µg/m³ × assumed 20 m³/d)
@@ -863,7 +863,7 @@ export function CleanRoutePanel({
                         >
                           <Navigation aria-hidden="true" className="h-3.5 w-3.5 text-[#A1A1AA]" />
                           <span>Open in Google Maps</span>
-                          <ExternalLink aria-hidden="true" className="h-3 w-3 text-[#71717A]" />
+                          <ExternalLink aria-hidden="true" className="h-3 w-3 text-[#8E95A2]" />
                         </a>
                       </div>
                     )}
@@ -876,7 +876,7 @@ export function CleanRoutePanel({
       </div>
 
       {/* Footer Attribution */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.08] px-5 py-2.5 text-[11px] text-[#71717A]">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.08] px-5 py-2.5 text-[11px] text-[#8E95A2]">
         <span>
           Ventilation:{' '}
           <span className="font-medium text-[#FAFAFA] tabular-nums">

@@ -14,6 +14,7 @@ from app.core.singleflight import singleflight
 from app.db import db_session, grid_cell, prune_expired_cache_rows
 
 FIRMS_AREA_CSV_URL = "https://firms.modaps.eosdis.nasa.gov/api/area/csv/{map_key}/VIIRS_NOAA20_NRT/{bbox}/{days}"
+DEFAULT_HOTSPOTS_DAYS = 2
 
 
 def _round_coord(val: float) -> float:
@@ -241,7 +242,7 @@ async def fetch_nearby_hotspots(
     lon: float,
     *,
     radius_km: float = 50.0,
-    days: int = 2,
+    days: int = DEFAULT_HOTSPOTS_DAYS,
     cache_minutes: int = 30,
 ) -> list[dict[str, Any]]:
     if not settings.nasa_firms_map_key:
@@ -297,12 +298,43 @@ async def fetch_nearby_hotspots(
     )
 
 
+def summarize_hotspots_with_wind(
+    hotspots: list[dict[str, Any]],
+    *,
+    lat: float,
+    lon: float,
+    wind_from_deg: float | None = None,
+) -> dict[str, Any]:
+    """Compute upwind flags and summary metrics for a list of projected hotspots."""
+    annotated: list[dict[str, Any]] = []
+    for h in hotspots:
+        is_upwind = (
+            _is_upwind(lat, lon, h["latitude"], h["longitude"], wind_from_deg)
+            if wind_from_deg is not None
+            else False
+        )
+        annotated.append({**h, "is_upwind": is_upwind})
+
+    upwind_count = sum(1 for h in annotated if h.get("is_upwind"))
+    nearest_km = annotated[0]["distance_km"] if annotated else None
+    frp_values = [h["frp"] for h in annotated if h["frp"] is not None]
+    max_frp = max(frp_values) if frp_values else None
+
+    return {
+        "count_50km": len(annotated),
+        "upwind_count": upwind_count,
+        "nearest_km": round(nearest_km, 2) if nearest_km is not None else None,
+        "max_frp_mw": round(max_frp, 1) if max_frp is not None else None,
+        "hotspots": annotated,
+    }
+
+
 async def fetch_nearby_hotspots_with_wind(
     lat: float,
     lon: float,
     *,
     radius_km: float = 50.0,
-    days: int = 1,
+    days: int = DEFAULT_HOTSPOTS_DAYS,
     cache_minutes: int = 30,
     wind_from_deg: float | None = None,
 ) -> dict[str, Any]:
@@ -313,26 +345,9 @@ async def fetch_nearby_hotspots_with_wind(
     hotspots = await fetch_nearby_hotspots(
         lat, lon, radius_km=radius_km, days=days, cache_minutes=cache_minutes
     )
-
-    if wind_from_deg is not None:
-        for h in hotspots:
-            h["is_upwind"] = _is_upwind(
-                lat,
-                lon,
-                h["latitude"],
-                h["longitude"],
-                wind_from_deg,
-            )
-
-    upwind_count = sum(1 for h in hotspots if h.get("is_upwind"))
-    nearest_km = hotspots[0]["distance_km"] if hotspots else None
-    frp_values = [h["frp"] for h in hotspots if h["frp"] is not None]
-    max_frp = max(frp_values) if frp_values else None
-
-    return {
-        "count_50km": len(hotspots),
-        "upwind_count": upwind_count,
-        "nearest_km": round(nearest_km, 2) if nearest_km is not None else None,
-        "max_frp_mw": round(max_frp, 1) if max_frp is not None else None,
-        "hotspots": hotspots,
-    }
+    return summarize_hotspots_with_wind(
+        hotspots,
+        lat=lat,
+        lon=lon,
+        wind_from_deg=wind_from_deg,
+    )

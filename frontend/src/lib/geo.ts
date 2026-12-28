@@ -6,6 +6,17 @@ export function normalizeLon(lon: number): number {
   return ((((lon + 180) % 360) + 360) % 360) - 180
 }
 
+export function coordsMatchWithin(
+  a: { lat: number; lon: number },
+  b: { lat: number; lon: number },
+  toleranceDeg = 1e-4,
+): boolean {
+  return (
+    Math.abs(a.lat - b.lat) < toleranceDeg &&
+    Math.abs(a.lon - b.lon) < toleranceDeg
+  )
+}
+
 const toRad = (deg: number) => (deg * Math.PI) / 180
 const toDeg = (rad: number) => (rad * 180) / Math.PI
 

@@ -18,6 +18,8 @@ class StationReading:
 class ExcludedStation:
     station_id: str
     station_name: str
+    lat: float
+    lon: float
     distance_km: float
     age_hours: float
     reason: str
@@ -27,6 +29,8 @@ class ExcludedStation:
 class SpikeRejection:
     station_id: str
     station_name: str
+    lat: float
+    lon: float
     distance_km: float
     pm25_ug_m3: float
     median_pm25: float
@@ -93,6 +97,8 @@ def fuse_station_readings(
                 ExcludedStation(
                     station_id=r.station_id,
                     station_name=r.station_name,
+                    lat=r.lat,
+                    lon=r.lon,
                     distance_km=round(dist, 2),
                     age_hours=round(r.age_hours, 2)
                     if math.isfinite(r.age_hours)
@@ -141,6 +147,8 @@ def fuse_station_readings(
                     SpikeRejection(
                         station_id=r.station_id,
                         station_name=r.station_name,
+                        lat=r.lat,
+                        lon=r.lon,
                         distance_km=round(dist, 2),
                         pm25_ug_m3=round(r.pm25_ug_m3, 2),
                         median_pm25=round(median_val, 2),
@@ -189,6 +197,8 @@ def fuse_station_readings(
             {
                 "station_id": r.station_id,
                 "station_name": r.station_name,
+                "lat": r.lat,
+                "lon": r.lon,
                 "distance_km": round(dist, 2),
                 "age_hours": round(r.age_hours, 2),
                 "pm25_ug_m3": round(r.pm25_ug_m3, 2),

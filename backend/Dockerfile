@@ -9,8 +9,6 @@ COPY pyproject.toml uv.lock .python-version ./
 RUN uv sync --frozen --no-dev --no-install-project
 
 COPY app ./app
-COPY src ./src
-RUN uv sync --frozen --no-dev --no-editable
 
 
 FROM python:3.14-slim-bookworm AS runtime
