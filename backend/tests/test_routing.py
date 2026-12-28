@@ -763,3 +763,70 @@ def test_compare_routes_openaq_timeout_falls_back_to_open_meteo_and_enforces_4_c
     assert data["routes"][0]["avg_pm25_ug_m3"] > 0.0
     assert "openstreetmap.org/fixthemap" in data["attribution"]
     assert data["map_fix_url"] == "https://www.openstreetmap.org/fixthemap"
+
+
+def test_compare_routes_resolves_uncached_cells_in_parallel_and_rate_limits(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import asyncio
+
+    db_path = tmp_path / "compare_parallel.db"
+    monkeypatch.setattr(settings, "database_url", f"sqlite:///{db_path.as_posix()}")
+    monkeypatch.setattr(settings, "routes_rate_limit_requests", 1)
+    monkeypatch.setattr(main, "init_db", db.init_db)
+    db.init_db()
+    routes.routes_rate_limiter.clear()
+
+    mock_osrm_routes = [
+        osrm_service.OsrmRoute(
+            distance_m=3000.0,
+            duration_s=1800.0,
+            coordinates=[(77.59, 12.97), (77.61, 12.95), (77.63, 12.93)],
+        ),
+        osrm_service.OsrmRoute(
+            distance_m=3600.0,
+            duration_s=2160.0,
+            coordinates=[(77.59, 12.97), (77.63, 12.97), (77.63, 12.93)],
+        ),
+    ]
+
+    async def fake_fetch_osrm(*args: Any, **kwargs: Any) -> tuple[list[osrm_service.OsrmRoute], bool]:
+        return mock_osrm_routes, False
+
+    all_started = asyncio.Event()
+    in_flight = 0
+    max_in_flight = 0
+
+    async def concurrent_open_meteo(lat: float, lon: float) -> dict[str, Any]:
+        nonlocal in_flight, max_in_flight
+        in_flight += 1
+        max_in_flight = max(max_in_flight, in_flight)
+        if in_flight == 4:
+            all_started.set()
+        await asyncio.wait_for(all_started.wait(), timeout=1.0)
+        in_flight -= 1
+        return _mock_open_meteo_bundle(35.0, cache_hit=False)
+
+    async def empty_stations(lat: float, lon: float) -> list[StationReading]:
+        return []
+
+    monkeypatch.setattr(routes, "fetch_osrm_routes", fake_fetch_osrm)
+    monkeypatch.setattr(routes, "fetch_open_meteo_bundle", concurrent_open_meteo)
+    monkeypatch.setattr(routes, "fetch_nearby_pm25_stations", empty_stations)
+
+    params = {
+        "origin_lat": 12.97,
+        "origin_lon": 77.59,
+        "dest_lat": 12.93,
+        "dest_lon": 77.63,
+        "mode": "foot",
+    }
+    with TestClient(app) as client:
+        resp = client.get("/api/v1/routes/compare", params=params)
+        limited = client.get("/api/v1/routes/compare", params=params)
+
+    assert resp.status_code == 200
+    assert max_in_flight == 4
+    assert limited.status_code == 429
+    assert "Retry-After" in limited.headers

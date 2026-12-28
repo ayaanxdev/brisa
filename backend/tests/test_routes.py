@@ -1,13 +1,16 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime
 from typing import Any
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
 from app import main
 from app.api import routes
+from app.config import APP_VERSION, settings
 from app.core.fusion import StationReading
 from app.main import app
 from app.services import open_meteo as open_meteo_service
@@ -55,6 +58,7 @@ def test_health_route_returns_ok(
     assert response.json() == {
         "status": "ok",
         "service": "brisa-backend",
+        "version": APP_VERSION,
         "phase": "phase-1",
     }
 
@@ -95,32 +99,90 @@ def test_current_air_route_returns_fusion_aqi_and_hotspot_summary(
                 77.595,
                 pm25_ug_m3=19.0,
                 age_hours=0.5,
-            )
+            ),
+            StationReading(
+                "station-2",
+                "Nearby station 2",
+                12.971,
+                77.594,
+                pm25_ug_m3=20.0,
+                age_hours=0.6,
+            ),
+            StationReading(
+                "station-3",
+                "Nearby station 3",
+                12.973,
+                77.596,
+                pm25_ug_m3=21.0,
+                age_hours=0.4,
+            ),
+            StationReading(
+                "spike-1",
+                "Spike sensor",
+                12.975,
+                77.599,
+                pm25_ug_m3=250.0,
+                age_hours=0.3,
+            ),
+            StationReading(
+                "stale-1",
+                "Stale sensor",
+                12.978,
+                77.601,
+                pm25_ug_m3=18.0,
+                age_hours=9.0,
+            ),
         ]
 
-    async def hotspots_with_wind(
+    captured_hotspot_days: list[int | None] = []
+
+    async def fake_hotspots(
         lat: float,
         lon: float,
         **kwargs: Any,
-    ) -> dict[str, Any]:
-        return {
-            "count_50km": 2,
-            "upwind_count": 1,
-            "nearest_km": 2.5,
-            "max_frp_mw": 12.3,
-            "hotspots": _hotspots(),
-        }
+    ) -> list[dict[str, Any]]:
+        captured_hotspot_days.append(kwargs.get("days"))
+        return [
+            {
+                "latitude": 12.9716,
+                "longitude": 77.50,  # West of target -> upwind when wind_from=270
+                "distance_km": 2.5,
+                "bearing_from_target_deg": 270.0,
+                "brightness": 320.0,
+                "frp": 12.3,
+                "confidence": "h",
+                "acq_date": "2026-12-16",
+                "acq_time": "0830",
+                "satellite": "NOAA-20",
+                "is_upwind": False,
+            },
+            {
+                "latitude": 12.9716,
+                "longitude": 77.68,  # East of target -> downwind when wind_from=270
+                "distance_km": 4.0,
+                "bearing_from_target_deg": 90.0,
+                "brightness": 300.0,
+                "frp": 8.0,
+                "confidence": "n",
+                "acq_date": "2026-12-16",
+                "acq_time": "0835",
+                "satellite": "NOAA-20",
+                "is_upwind": False,
+            },
+        ]
 
     monkeypatch.setattr(routes, "fetch_open_meteo_bundle", open_meteo)
     monkeypatch.setattr(routes, "fetch_nearby_pm25_stations", station_readings)
-    monkeypatch.setattr(routes, "fetch_nearby_hotspots_with_wind", hotspots_with_wind)
+    monkeypatch.setattr(routes, "fetch_nearby_hotspots", fake_hotspots)
 
     with TestClient(app) as client:
         response = client.get("/api/v1/air/current?lat=12.9716&lon=77.5946")
 
     assert response.status_code == 200
+    assert captured_hotspot_days == [2]
     body = response.json()
-    assert body["pm25_ug_m3"] == 19.0
+    assert body["pm25_ug_m3"] is not None
+    assert 19.0 <= body["pm25_ug_m3"] <= 21.0
     assert body["source_type"] == "live_fused"
     assert body["wind"] == {
         "speed_ms": 3.0,
@@ -129,9 +191,20 @@ def test_current_air_route_returns_fusion_aqi_and_hotspot_summary(
     }
     assert body["aqi"]["india_naqi"] is not None
     assert body["aqi"]["us_epa_aqi"] is not None
-    assert body["provenance"]["used_stations"][0]["station_id"] == "station-1"
-    assert body["provenance"]["excluded_stations"] == []
-    assert body["provenance"]["spike_rejections"] == []
+    used = body["provenance"]["used_stations"][0]
+    assert used["station_id"] == "station-1"
+    assert used["lat"] == 12.972
+    assert used["lon"] == 77.595
+    excluded = body["provenance"]["excluded_stations"]
+    assert len(excluded) == 1
+    assert excluded[0]["station_id"] == "stale-1"
+    assert excluded[0]["lat"] == 12.978
+    assert excluded[0]["lon"] == 77.601
+    spikes = body["provenance"]["spike_rejections"]
+    assert len(spikes) == 1
+    assert spikes[0]["station_id"] == "spike-1"
+    assert spikes[0]["lat"] == 12.975
+    assert spikes[0]["lon"] == 77.599
     assert body["thermal_hotspots"] == {
         "count_50km": 2,
         "upwind_count": 1,
@@ -190,22 +263,16 @@ def test_current_air_route_preserves_subzero_temperature(
     async def station_readings(lat: float, lon: float) -> list[StationReading]:
         return []
 
-    async def hotspots_with_wind(
+    async def fake_hotspots(
         lat: float,
         lon: float,
         **kwargs: Any,
-    ) -> dict[str, Any]:
-        return {
-            "count_50km": 0,
-            "upwind_count": 0,
-            "nearest_km": None,
-            "max_frp_mw": None,
-            "hotspots": [],
-        }
+    ) -> list[dict[str, Any]]:
+        return []
 
     monkeypatch.setattr(routes, "fetch_open_meteo_bundle", open_meteo)
     monkeypatch.setattr(routes, "fetch_nearby_pm25_stations", station_readings)
-    monkeypatch.setattr(routes, "fetch_nearby_hotspots_with_wind", hotspots_with_wind)
+    monkeypatch.setattr(routes, "fetch_nearby_hotspots", fake_hotspots)
 
     with TestClient(app) as client:
         response = client.get("/api/v1/air/current?lat=34.1526&lon=77.5771")
@@ -278,22 +345,16 @@ def test_current_air_route_exposes_trend_cleanest_window_and_six_pollutants(
             )
         ]
 
-    async def hotspots_with_wind(
+    async def fake_hotspots(
         lat: float,
         lon: float,
         **kwargs: Any,
-    ) -> dict[str, Any]:
-        return {
-            "count_50km": 0,
-            "upwind_count": 0,
-            "nearest_km": None,
-            "max_frp_mw": None,
-            "hotspots": [],
-        }
+    ) -> list[dict[str, Any]]:
+        return []
 
     monkeypatch.setattr(routes, "fetch_open_meteo_bundle", open_meteo)
     monkeypatch.setattr(routes, "fetch_nearby_pm25_stations", station_readings)
-    monkeypatch.setattr(routes, "fetch_nearby_hotspots_with_wind", hotspots_with_wind)
+    monkeypatch.setattr(routes, "fetch_nearby_hotspots", fake_hotspots)
 
     with TestClient(app) as client:
         response = client.get("/api/v1/air/current?lat=12.9716&lon=77.5946")
@@ -414,3 +475,129 @@ def test_cleanest_window_bounded_strictly_within_24h_horizon() -> None:
         "avg_pm25_ug_m3": 20.0,
         "hours_ahead": 22,
     }
+
+
+def test_current_air_parallel_fetch_and_graceful_degradation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(main, "init_db", lambda: None)
+    routes.air_rate_limiter.clear()
+    started = asyncio.Event()
+    active = 0
+    max_active = 0
+
+    async def open_meteo(lat: float, lon: float) -> dict[str, Any]:
+        nonlocal active, max_active
+        active += 1
+        max_active = max(max_active, active)
+        if active == 3:
+            started.set()
+        await asyncio.wait_for(started.wait(), timeout=1.0)
+        active -= 1
+        return {
+            "cache_hit": False,
+            "air_quality": {"current": {"pm2_5": 44.0}},
+            "weather": {"current": {"wind_speed_10m": 2.0, "wind_direction_10m": 180.0}},
+        }
+
+    async def failing_openaq(lat: float, lon: float) -> list[StationReading]:
+        nonlocal active, max_active
+        active += 1
+        max_active = max(max_active, active)
+        if active == 3:
+            started.set()
+        await asyncio.wait_for(started.wait(), timeout=1.0)
+        active -= 1
+        raise httpx.ReadTimeout("openaq timed out")
+
+    async def failing_firms(lat: float, lon: float, **kwargs: Any) -> list[dict[str, Any]]:
+        nonlocal active, max_active
+        active += 1
+        max_active = max(max_active, active)
+        if active == 3:
+            started.set()
+        await asyncio.wait_for(started.wait(), timeout=1.0)
+        active -= 1
+        raise httpx.ConnectError("firms unavailable")
+
+    monkeypatch.setattr(routes, "fetch_open_meteo_bundle", open_meteo)
+    monkeypatch.setattr(routes, "fetch_nearby_pm25_stations", failing_openaq)
+    monkeypatch.setattr(routes, "fetch_nearby_hotspots", failing_firms)
+
+    with TestClient(app) as client:
+        resp = client.get("/api/v1/air/current?lat=12.97&lon=77.59")
+
+    assert resp.status_code == 200
+    assert max_active == 3
+    body = resp.json()
+    assert body["source_type"] == "regional_estimate"
+    assert body["pm25_ug_m3"] == 44.0
+    assert body["thermal_hotspots"]["count_50km"] == 0
+
+
+def test_current_air_open_meteo_errors_return_504_and_503(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(main, "init_db", lambda: None)
+    routes.air_rate_limiter.clear()
+
+    async def empty_stations(lat: float, lon: float) -> list[StationReading]:
+        return []
+
+    async def empty_hotspots(lat: float, lon: float, **kwargs: Any) -> list[dict[str, Any]]:
+        return []
+
+    async def timeout_om(lat: float, lon: float) -> dict[str, Any]:
+        raise httpx.ReadTimeout("om timeout")
+
+    async def http_err_om(lat: float, lon: float) -> dict[str, Any]:
+        req = httpx.Request("GET", "https://open-meteo.test")
+        raise httpx.HTTPStatusError("502", request=req, response=httpx.Response(502, request=req))
+
+    monkeypatch.setattr(routes, "fetch_nearby_pm25_stations", empty_stations)
+    monkeypatch.setattr(routes, "fetch_nearby_hotspots", empty_hotspots)
+
+    with TestClient(app) as client:
+        monkeypatch.setattr(routes, "fetch_open_meteo_bundle", timeout_om)
+        r504 = client.get("/api/v1/air/current?lat=12.97&lon=77.59")
+        monkeypatch.setattr(routes, "fetch_open_meteo_bundle", http_err_om)
+        r503 = client.get("/api/v1/air/current?lat=12.97&lon=77.59")
+
+    assert r504.status_code == 504
+    assert r504.headers["Cache-Control"] == "no-store"
+    assert r503.status_code == 503
+    assert r503.headers["Cache-Control"] == "no-store"
+
+
+def test_air_and_hotspots_rate_limits_return_429(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(main, "init_db", lambda: None)
+    monkeypatch.setattr(settings, "air_rate_limit_requests", 1)
+    monkeypatch.setattr(settings, "hotspots_rate_limit_requests", 1)
+    routes.air_rate_limiter.clear()
+    routes.hotspots_rate_limiter.clear()
+
+    async def fake_om(lat: float, lon: float) -> dict[str, Any]:
+        return {"cache_hit": True, "air_quality": {"current": {"pm2_5": 10.0}}, "weather": {}}
+
+    async def fake_stations(lat: float, lon: float) -> list[StationReading]:
+        return []
+
+    async def fake_hotspots(lat: float, lon: float, **kwargs: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(routes, "fetch_open_meteo_bundle", fake_om)
+    monkeypatch.setattr(routes, "fetch_nearby_pm25_stations", fake_stations)
+    monkeypatch.setattr(routes, "fetch_nearby_hotspots", fake_hotspots)
+
+    with TestClient(app) as client:
+        assert client.get("/api/v1/air/current?lat=12.97&lon=77.59").status_code == 200
+        air_429 = client.get("/api/v1/air/current?lat=12.97&lon=77.59")
+        assert air_429.status_code == 429
+        assert "Retry-After" in air_429.headers
+
+        assert client.get("/api/v1/hotspots?lat=12.97&lon=77.59").status_code == 200
+        hs_429 = client.get("/api/v1/hotspots?lat=12.97&lon=77.59")
+        assert hs_429.status_code == 429
+        assert "Retry-After" in hs_429.headers

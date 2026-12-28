@@ -6,7 +6,6 @@ import {
   Eye,
   Flame,
   MapPin,
-  Play,
   RefreshCw,
   Route,
   Terminal,
@@ -21,6 +20,7 @@ import { BRAND } from './config/brand'
 import { VERIFIED_CLAINGUARD_EVAL_SUMMARY } from './data/claimguardEval'
 import { CITY_PRESETS, CRISIS_PRESETS } from './data/samples'
 import {
+  loadSwrSnapshot,
   pingBackendHealth,
   queryAirAdvisory,
   queryBrisaLocation,
@@ -28,7 +28,7 @@ import {
   queryRouteComparison,
 } from './lib/api'
 import { computeMieVisibility } from './lib/exposurePhysics'
-import { haversineKm, normalizeLon } from './lib/geo'
+import { coordsMatchWithin, haversineKm, normalizeLon } from './lib/geo'
 import {
   loadPinnedPlaces,
   MAX_PINNED_PLACES,
@@ -90,21 +90,131 @@ function getRouteComparisonKey(
   })
 }
 
-export function App() {
+const ALLOWED_LANGUAGES = new Set<AdvisoryLanguage>(['en', 'hi', 'hinglish', 'kn'])
+const ALLOWED_PRESET_IDS = new Set<CrisisPresetId>(
+  CRISIS_PRESETS.map((p) => p.id),
+)
+
+function parseBoundedNumber(
+  raw: string | null,
+  min: number,
+  max: number,
+): number | null {
+  if (raw == null || !raw.trim()) return null
+  const parsed = Number(raw)
+  if (!Number.isFinite(parsed)) return null
+  return Number(Math.min(max, Math.max(min, parsed)).toFixed(4))
+}
+
+function readInitialAppState() {
   const defaultCity = CITY_PRESETS[0]
+  if (typeof window === 'undefined') {
+    return {
+      target: { lat: defaultCity.lat, lon: defaultCity.lon, zoom: defaultCity.zoom, seq: 0 },
+      mode: 'auto' as DataSourceMode,
+      presetId: null as CrisisPresetId | null,
+      lang: 'en' as AdvisoryLanguage,
+      air: null as CurrentAirResponse | null,
+      hotspots: null as HotspotsResponse | null,
+      swrHydrated: false,
+    }
+  }
+
+  const params = new URLSearchParams(window.location.search)
+  const rawPreset = params.get('preset')?.trim() ?? ''
+  const presetId = ALLOWED_PRESET_IDS.has(rawPreset as CrisisPresetId)
+    ? (rawPreset as CrisisPresetId)
+    : null
+  const presetObj = presetId
+    ? CRISIS_PRESETS.find((p) => p.id === presetId) ?? null
+    : null
+
+  const rawLang = params.get('lang')?.trim() ?? ''
+  const lang = ALLOWED_LANGUAGES.has(rawLang as AdvisoryLanguage)
+    ? (rawLang as AdvisoryLanguage)
+    : 'en'
+
+  const parsedLat = parseBoundedNumber(params.get('lat'), -90, 90)
+  const parsedLon = parseBoundedNumber(params.get('lon'), -180, 180)
+  const hasExplicitCoords = parsedLat != null && parsedLon != null
+
+  if (presetObj) {
+    return {
+      target: {
+        lat: hasExplicitCoords ? parsedLat : presetObj.lat,
+        lon: hasExplicitCoords ? parsedLon : presetObj.lon,
+        zoom: presetObj.zoom,
+        seq: 0,
+      },
+      mode: 'sample' as DataSourceMode,
+      presetId: presetObj.id,
+      lang,
+      air: null as CurrentAirResponse | null,
+      hotspots: null as HotspotsResponse | null,
+      swrHydrated: false,
+    }
+  }
+
+  const swr = loadSwrSnapshot()
+  if (hasExplicitCoords) {
+    const swrMatches =
+      swr != null &&
+      coordsMatchWithin(
+        swr.air.coordinates,
+        { lat: parsedLat, lon: parsedLon },
+        0.05,
+      )
+    return {
+      target: { lat: parsedLat, lon: parsedLon, zoom: defaultCity.zoom, seq: 0 },
+      mode: 'auto' as DataSourceMode,
+      presetId: null as CrisisPresetId | null,
+      lang,
+      air: swrMatches ? swr.air : null,
+      hotspots: swrMatches ? swr.hotspots : null,
+      swrHydrated: swrMatches,
+    }
+  }
+
+  if (swr) {
+    return {
+      target: {
+        lat: Number(swr.air.coordinates.lat.toFixed(4)),
+        lon: Number(swr.air.coordinates.lon.toFixed(4)),
+        zoom: defaultCity.zoom,
+        seq: 0,
+      },
+      mode: 'auto' as DataSourceMode,
+      presetId: null as CrisisPresetId | null,
+      lang,
+      air: swr.air,
+      hotspots: swr.hotspots,
+      swrHydrated: true,
+    }
+  }
+
+  return {
+    target: { lat: defaultCity.lat, lon: defaultCity.lon, zoom: defaultCity.zoom, seq: 0 },
+    mode: 'auto' as DataSourceMode,
+    presetId: null as CrisisPresetId | null,
+    lang,
+    air: null as CurrentAirResponse | null,
+    hotspots: null as HotspotsResponse | null,
+    swrHydrated: false,
+  }
+}
+
+export function App() {
+  const [initialState] = useState(readInitialAppState)
   const [target, setTarget] = useState<{
     lat: number
     lon: number
     zoom?: number
     seq?: number
-  }>({
-    lat: defaultCity.lat,
-    lon: defaultCity.lon,
-    zoom: defaultCity.zoom,
-    seq: 0,
-  })
-  const [mode, setMode] = useState<DataSourceMode>('auto')
-  const [activePresetId, setActivePresetId] = useState<CrisisPresetId | null>(null)
+  }>(initialState.target)
+  const [mode, setMode] = useState<DataSourceMode>(initialState.mode)
+  const [activePresetId, setActivePresetId] = useState<CrisisPresetId | null>(
+    initialState.presetId,
+  )
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [simulatorOpen, setSimulatorOpen] = useState(false)
   const [routePanelOpen, setRoutePanelOpen] = useState(false)
@@ -138,8 +248,11 @@ export function App() {
   )
 
   const [health, setHealth] = useState<HealthResponse | null>(null)
-  const [air, setAir] = useState<CurrentAirResponse | null>(null)
-  const [hotspots, setHotspots] = useState<HotspotsResponse | null>(null)
+  const [air, setAir] = useState<CurrentAirResponse | null>(initialState.air)
+  const [hotspots, setHotspots] = useState<HotspotsResponse | null>(
+    initialState.hotspots,
+  )
+  const [swrHydrated, setSwrHydrated] = useState(initialState.swrHydrated)
   const [telemetries, setTelemetries] = useState<EndpointTelemetry[]>([])
   const [isSampleFallback, setIsSampleFallback] = useState(false)
   const [liveError, setLiveError] = useState<string | null>(null)
@@ -153,7 +266,9 @@ export function App() {
   const [evalSummarySource, setEvalSummarySource] = useState<'live' | 'snapshot'>(
     'snapshot',
   )
-  const [advisoryLanguage, setAdvisoryLanguage] = useState<AdvisoryLanguage>('en')
+  const [advisoryLanguage, setAdvisoryLanguage] = useState<AdvisoryLanguage>(
+    initialState.lang,
+  )
   const [advisoryState, setAdvisoryState] = useState<{
     key: string
     data: AirAdvisoryResponse
@@ -188,6 +303,7 @@ export function App() {
         setHealth(res.health)
         setAir(res.air)
         setHotspots(res.hotspots)
+        setSwrHydrated(false)
         setTelemetries(res.telemetries)
         setIsSampleFallback(res.isSampleFallback)
         setLiveError(res.liveError)
@@ -197,6 +313,7 @@ export function App() {
         setHealth(null)
         setAir(null)
         setHotspots(null)
+        setSwrHydrated(false)
         setTelemetries([])
         setIsSampleFallback(false)
         setLiveError(message)
@@ -259,6 +376,25 @@ export function App() {
   useEffect(() => {
     void runQuery(target.lat, target.lon, mode, activePresetId)
   }, [target.lat, target.lon, mode, activePresetId, runQuery])
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const url = new URL(window.location.href)
+    url.searchParams.set('lat', target.lat.toFixed(4))
+    url.searchParams.set('lon', target.lon.toFixed(4))
+    url.searchParams.set('lang', advisoryLanguage)
+    if (mode === 'sample' && activePresetId) {
+      url.searchParams.set('preset', activePresetId)
+    } else {
+      url.searchParams.delete('preset')
+    }
+    const nextSearch = url.searchParams.toString()
+    const nextRelative = `${url.pathname}${nextSearch ? `?${nextSearch}` : ''}${url.hash}`
+    const currentRelative = `${window.location.pathname}${window.location.search}${window.location.hash}`
+    if (nextRelative !== currentRelative) {
+      window.history.replaceState(null, '', nextRelative)
+    }
+  }, [target.lat, target.lon, advisoryLanguage, mode, activePresetId])
 
   useEffect(() => {
     if (mode === 'sample') {
@@ -427,6 +563,7 @@ export function App() {
 
   const primaryLatency = telemetries[0]?.latencyMs
   const rightDrawerOpen = drawerOpen || simulatorOpen || routePanelOpen
+  const anyPanelOpen = !panelCollapsed || rightDrawerOpen
   const liveVisibility = computeMieVisibility(air?.pm25_ug_m3, air?.pm10_ug_m3)
   const activePreset =
     mode === 'sample' && activePresetId
@@ -510,6 +647,28 @@ export function App() {
     setPinnedPlaces(next)
     savePinnedPlaces(next)
   }, [])
+
+  const handleRestorePinnedPlace = useCallback(
+    (place: PinnedPlace): 'restored' | 'limit' | 'duplicate' => {
+      const current = pinnedPlacesRef.current
+      if (
+        current.some(
+          (p) => p.id === place.id || coordsMatchWithin(p, place, 0.002),
+        )
+      ) {
+        return 'duplicate'
+      }
+      if (current.length >= MAX_PINNED_PLACES) {
+        return 'limit'
+      }
+      const next: PinnedPlace[] = [...current, place]
+      pinnedPlacesRef.current = next
+      setPinnedPlaces(next)
+      savePinnedPlaces(next)
+      return 'restored'
+    },
+    [],
+  )
 
   const handlePickRouteCoord = useCallback(
     (lat: number, lon: number) => {
@@ -612,9 +771,11 @@ export function App() {
         hotspots={hotspots?.hotspots ?? []}
         drawerOpen={rightDrawerOpen}
         panelCollapsed={panelCollapsed}
+        anyPanelOpen={anyPanelOpen}
         pinnedPlaces={pinnedPlaces}
         onSavePinnedPlace={handleSavePinnedPlace}
         onRemovePinnedPlace={handleRemovePinnedPlace}
+        onRestorePinnedPlace={handleRestorePinnedPlace}
         routeData={routeData}
         isRoutingActive={routePanelOpen}
         selectedRouteId={selectedRouteId}
@@ -640,7 +801,7 @@ export function App() {
         <header className="flex shrink-0 flex-wrap items-center justify-between gap-3">
           <div className="glass-pill pointer-events-auto flex items-center gap-2.5 rounded-xl px-3 py-1.5">
             <div className="flex items-center gap-2">
-              <span className="flex h-7 w-7 items-center justify-center rounded-lg border border-white/[0.08] bg-[#18181B] text-[#FAFAFA]">
+              <span className="flex h-7 w-7 items-center justify-center rounded-md border border-white/[0.08] bg-[#18181B] text-[#FAFAFA]">
                 <Wind className="h-3.5 w-3.5" />
               </span>
               <h1 className="text-sm font-semibold tracking-tight text-[#FAFAFA]">
@@ -653,15 +814,13 @@ export function App() {
             {/* Quick Jump City Pills */}
             <nav className="flex items-center gap-1" aria-label="City presets">
               {CITY_PRESETS.map((city) => {
-                const isNear =
-                  Math.abs(target.lat - city.lat) < 0.08 &&
-                  Math.abs(target.lon - city.lon) < 0.08
+                const isNear = coordsMatchWithin(target, city, 0.08)
                 return (
                   <button
                     key={city.id}
                     type="button"
                     onClick={() => handleSelectCity(city.id)}
-                    className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
+                    className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
                       isNear
                         ? 'border border-white/[0.14] bg-white/[0.08] text-[#FAFAFA]'
                         : 'border border-transparent text-[#A1A1AA] hover:bg-white/[0.06] hover:text-[#FAFAFA]'
@@ -680,12 +839,12 @@ export function App() {
               type="button"
               onClick={handleCopyCoords}
               title="Copy queried coordinates"
-              className="hidden items-center gap-1.5 rounded-lg px-2 py-1 text-[11px] text-[#A1A1AA] tabular-nums transition-colors hover:bg-white/[0.06] hover:text-[#FAFAFA] sm:inline-flex"
+              className="hidden items-center gap-1.5 rounded-md px-2 py-1 text-[11px] text-[#A1A1AA] tabular-nums transition-colors hover:bg-white/[0.06] hover:text-[#FAFAFA] sm:inline-flex"
             >
               {copiedCoords ? (
                 <Check className="h-3.5 w-3.5 text-emerald-400" />
               ) : (
-                <Crosshair className="h-3.5 w-3.5 text-[#71717A]" />
+                <Crosshair className="h-3.5 w-3.5 text-[#8E95A2]" />
               )}
               <span>
                 {target.lat.toFixed(4)}, {target.lon.toFixed(4)}
@@ -693,49 +852,25 @@ export function App() {
             </button>
           </div>
 
-          {/* Quick Atmospheric Stress-Test Lab Pill Strip */}
-          <div
-            className="glass-pill pointer-events-auto hidden flex-wrap items-center gap-1 rounded-xl px-2.5 py-1.5 md:flex"
-            role="group"
-            aria-label={BRAND.stressLabTitle}
-          >
-            <span className="inline-flex items-center gap-1 pl-1 pr-1.5 text-[11px] font-semibold uppercase tracking-[0.08em] text-[#71717A]">
-              <Play className="h-3 w-3 text-[#71717A]" />
-              {BRAND.stressLabShortTitle}
-            </span>
-            {CRISIS_PRESETS.map((preset) => {
-              const active = mode === 'sample' && activePresetId === preset.id
-              return (
-                <button
-                  key={preset.id}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => handleSelectCrisisPreset(preset.id)}
-                  title={`${preset.name} — ${preset.summary}`}
-                  className={`rounded-lg px-2.5 py-1 text-[11px] font-medium transition-colors ${
-                    active
-                      ? 'border border-white/[0.14] bg-white/[0.08] text-[#FAFAFA]'
-                      : 'border border-transparent text-[#A1A1AA] hover:bg-white/[0.06] hover:text-[#FAFAFA]'
-                  }`}
-                >
-                  {preset.shortName}
-                </button>
-              )
-            })}
-            {mode === 'sample' && (
-              <>
-                <span className="mx-0.5 h-3.5 w-px bg-white/[0.08]" />
-                <button
-                  type="button"
-                  onClick={() => handleModeChange('auto')}
-                  title="Exit sample replay and restore live queries"
-                  className="rounded-md border border-emerald-500/20 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-400 transition-colors hover:bg-emerald-500/15"
-                >
-                  Live
-                </button>
-              </>
-            )}
-          </div>
+          {activePreset && (
+            <div
+              className="glass-pill pointer-events-auto inline-flex items-center gap-2 rounded-xl px-2.5 py-1.5 text-[11px]"
+              role="status"
+            >
+              <span className="font-medium text-[#FAFAFA]">
+                Replay: {activePreset.shortName}
+              </span>
+              <span className="h-3.5 w-px bg-white/[0.08]" />
+              <button
+                type="button"
+                onClick={() => handleModeChange('auto')}
+                title="Exit sample replay and restore live queries"
+                className="rounded-md border border-emerald-500/20 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-400 transition-colors hover:bg-emerald-500/15"
+              >
+                Live
+              </button>
+            </div>
+          )}
 
           {/* Right Controls: Refresh & Collapsible Labs */}
           <div className="pointer-events-auto flex flex-wrap items-center gap-2">
@@ -834,7 +969,7 @@ export function App() {
               aria-live="polite"
               className="glass-pill inline-flex items-center gap-2 rounded-lg px-3 py-1 text-[11px] font-medium text-[#A1A1AA]"
             >
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
+              <RefreshCw className="h-3 w-3 animate-spin text-[#A1A1AA]" />
               <span>Waking live API...</span>
             </div>
           </div>
@@ -853,6 +988,7 @@ export function App() {
               loading={loading}
               isSampleFallback={isSampleFallback}
               sampleLabel={activeSampleLabel}
+              isSwrRefreshing={swrHydrated && loading}
               collapsed={panelCollapsed}
               onToggleCollapse={() => setPanelCollapsed((prev) => !prev)}
               advisory={visibleAdvisory}
@@ -860,8 +996,15 @@ export function App() {
               advisoryError={visibleAdvisoryError}
               advisoryLanguage={advisoryLanguage}
               onAdvisoryLanguageChange={setAdvisoryLanguage}
-              simulatorOpen={simulatorOpen}
-              onToggleSimulator={toggleSimulator}
+              onLoadSampleReplay={() => handleModeChange('sample')}
+              onRetryLive={() => {
+                if (mode === 'auto' && activePresetId === null) {
+                  void runQuery(target.lat, target.lon, 'auto', null)
+                  return
+                }
+                setMode('auto')
+                setActivePresetId(null)
+              }}
             />
           </div>
 
@@ -955,7 +1098,7 @@ export function App() {
                   FIRMS Plume
                 </span>
                 <span className="h-3 w-px bg-white/[0.08]" />
-                <span className="text-[#71717A]">Click map to query</span>
+                <span className="text-[#8E95A2]">Click map to query</span>
               </div>
             )}
           </div>

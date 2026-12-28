@@ -6,13 +6,17 @@ import type {
   CurrentAirResponse,
   DataSourceMode,
   EndpointTelemetry,
+  ExcludedStation,
   GeocodeResponse,
   GeocodeResult,
   HealthResponse,
+  HotspotItem,
   HotspotsResponse,
   RouteComparisonItem,
   RouteComparisonResponse,
+  SpikeRejection,
   TravelMode,
+  UsedStation,
 } from '../types/air'
 import { buildSampleData, buildSampleRouteComparison } from '../data/samples'
 import { haversineKm, isWithinUpwindCone } from './geo'
@@ -52,6 +56,210 @@ const HEALTH_TIMEOUT_MS = 3_000
 const ROUTE_TIMEOUT_MS = 12_000
 const GEOCODE_TIMEOUT_MS = 5_000
 const WARMUP_HEALTH_TIMEOUT_MS = 45_000
+
+export const SWR_SNAPSHOT_KEY = 'brisa:swr:v1'
+const MAX_SWR_SNAPSHOT_BYTES = 128 * 1024
+
+export interface SwrSnapshot {
+  savedAt: string
+  air: CurrentAirResponse
+  hotspots: HotspotsResponse
+}
+
+function isValidOptionalLatLon(rec: Record<string, unknown>): boolean {
+  const validLat =
+    rec.lat == null || (isFiniteNumber(rec.lat) && rec.lat >= -90 && rec.lat <= 90)
+  const validLon =
+    rec.lon == null || (isFiniteNumber(rec.lon) && rec.lon >= -180 && rec.lon <= 180)
+  return validLat && validLon
+}
+
+function isValidUsedStation(value: unknown): value is UsedStation {
+  if (typeof value !== 'object' || value === null) return false
+  const rec = value as Record<string, unknown>
+  return (
+    typeof rec.station_id === 'string' &&
+    typeof rec.station_name === 'string' &&
+    isFiniteNumber(rec.distance_km) &&
+    rec.distance_km >= 0 &&
+    isFiniteNumber(rec.age_hours) &&
+    rec.age_hours >= 0 &&
+    isFiniteNumber(rec.pm25_ug_m3) &&
+    rec.pm25_ug_m3 >= 0 &&
+    isFiniteNumber(rec.weight) &&
+    rec.weight >= 0 &&
+    isFiniteNumber(rec.weight_share) &&
+    rec.weight_share >= 0 &&
+    isValidOptionalLatLon(rec)
+  )
+}
+
+function isValidExcludedStation(value: unknown): value is ExcludedStation {
+  if (typeof value !== 'object' || value === null) return false
+  const rec = value as Record<string, unknown>
+  return (
+    typeof rec.station_id === 'string' &&
+    typeof rec.station_name === 'string' &&
+    typeof rec.reason === 'string' &&
+    isFiniteNumber(rec.distance_km) &&
+    rec.distance_km >= 0 &&
+    isFiniteNumber(rec.age_hours) &&
+    rec.age_hours >= 0 &&
+    (rec.pm25_ug_m3 == null ||
+      (isFiniteNumber(rec.pm25_ug_m3) && rec.pm25_ug_m3 >= 0)) &&
+    isValidOptionalLatLon(rec)
+  )
+}
+
+function isValidSpikeRejection(value: unknown): value is SpikeRejection {
+  if (typeof value !== 'object' || value === null) return false
+  const rec = value as Record<string, unknown>
+  return (
+    typeof rec.station_id === 'string' &&
+    typeof rec.station_name === 'string' &&
+    typeof rec.reason === 'string' &&
+    isFiniteNumber(rec.distance_km) &&
+    rec.distance_km >= 0 &&
+    isFiniteNumber(rec.pm25_ug_m3) &&
+    rec.pm25_ug_m3 >= 0 &&
+    isFiniteNumber(rec.median_pm25) &&
+    rec.median_pm25 >= 0 &&
+    (rec.age_hours == null ||
+      (isFiniteNumber(rec.age_hours) && rec.age_hours >= 0)) &&
+    isValidOptionalLatLon(rec)
+  )
+}
+
+function isValidSwrAir(data: unknown): data is CurrentAirResponse {
+  if (typeof data !== 'object' || data === null) return false
+  const rec = data as Record<string, unknown>
+  if (
+    !isValidCoordinates(rec.coordinates) ||
+    (rec.source_type !== 'live_fused' && rec.source_type !== 'regional_estimate') ||
+    (rec.pm25_ug_m3 != null &&
+      (!isFiniteNumber(rec.pm25_ug_m3) || rec.pm25_ug_m3 < 0)) ||
+    (rec.pm25_uncertainty_ug_m3 != null &&
+      (!isFiniteNumber(rec.pm25_uncertainty_ug_m3) ||
+        rec.pm25_uncertainty_ug_m3 < 0)) ||
+    typeof rec.aqi !== 'object' ||
+    rec.aqi === null ||
+    typeof rec.wind !== 'object' ||
+    rec.wind === null ||
+    typeof rec.provenance !== 'object' ||
+    rec.provenance === null ||
+    typeof rec.thermal_hotspots !== 'object' ||
+    rec.thermal_hotspots === null
+  ) {
+    return false
+  }
+  const wind = rec.wind as Record<string, unknown>
+  if (
+    (wind.speed_ms != null && (!isFiniteNumber(wind.speed_ms) || wind.speed_ms < 0)) ||
+    (wind.from_deg != null && !isFiniteNumber(wind.from_deg)) ||
+    (wind.temperature_c != null && !isFiniteNumber(wind.temperature_c))
+  ) {
+    return false
+  }
+  const prov = rec.provenance as Record<string, unknown>
+  return (
+    Array.isArray(prov.used_stations) &&
+    Array.isArray(prov.excluded_stations) &&
+    Array.isArray(prov.spike_rejections)
+  )
+}
+
+function isValidHotspotItem(value: unknown): value is HotspotItem {
+  if (typeof value !== 'object' || value === null) return false
+  const rec = value as Record<string, unknown>
+  return (
+    isFiniteNumber(rec.latitude) &&
+    rec.latitude >= -90 &&
+    rec.latitude <= 90 &&
+    isFiniteNumber(rec.longitude) &&
+    rec.longitude >= -180 &&
+    rec.longitude <= 180 &&
+    isFiniteNumber(rec.distance_km) &&
+    rec.distance_km >= 0 &&
+    isFiniteNumber(rec.bearing_from_target_deg) &&
+    typeof rec.is_upwind === 'boolean' &&
+    (rec.brightness == null || isFiniteNumber(rec.brightness)) &&
+    (rec.frp == null || isFiniteNumber(rec.frp)) &&
+    (rec.confidence == null || typeof rec.confidence === 'string') &&
+    (rec.acq_date == null || typeof rec.acq_date === 'string') &&
+    (rec.acq_time == null || typeof rec.acq_time === 'string') &&
+    (rec.satellite == null || typeof rec.satellite === 'string')
+  )
+}
+
+function isValidSwrHotspots(data: unknown): data is HotspotsResponse {
+  if (typeof data !== 'object' || data === null) return false
+  const rec = data as Record<string, unknown>
+  return isValidCoordinates(rec.coordinates) && Array.isArray(rec.hotspots)
+}
+
+export function loadSwrSnapshot(): SwrSnapshot | null {
+  if (typeof window === 'undefined') return null
+  try {
+    const raw = window.localStorage.getItem(SWR_SNAPSHOT_KEY)
+    if (!raw || raw.length > MAX_SWR_SNAPSHOT_BYTES) return null
+    const parsed: unknown = JSON.parse(raw)
+    if (typeof parsed !== 'object' || parsed === null) return null
+    const rec = parsed as Record<string, unknown>
+    if (
+      typeof rec.savedAt !== 'string' ||
+      !isValidSwrAir(rec.air) ||
+      !isValidSwrHotspots(rec.hotspots)
+    ) {
+      return null
+    }
+    const filteredUsed = rec.air.provenance.used_stations.filter(isValidUsedStation)
+    const filteredExcluded = rec.air.provenance.excluded_stations.filter(
+      isValidExcludedStation,
+    )
+    const filteredSpikes = rec.air.provenance.spike_rejections.filter(
+      isValidSpikeRejection,
+    )
+    const filteredHotspots = rec.hotspots.hotspots.filter(isValidHotspotItem)
+    return {
+      savedAt: rec.savedAt,
+      air: {
+        ...rec.air,
+        provenance: {
+          used_stations: filteredUsed,
+          excluded_stations: filteredExcluded,
+          spike_rejections: filteredSpikes,
+        },
+      },
+      hotspots: {
+        ...rec.hotspots,
+        count: filteredHotspots.length,
+        hotspots: filteredHotspots,
+      },
+    }
+  } catch {
+    return null
+  }
+}
+
+export function saveSwrSnapshot(
+  air: CurrentAirResponse,
+  hotspots: HotspotsResponse,
+): void {
+  if (typeof window === 'undefined') return
+  if (air.source_type === 'unavailable') return
+  try {
+    const snapshot: SwrSnapshot = {
+      savedAt: new Date().toISOString(),
+      air,
+      hotspots,
+    }
+    const encoded = JSON.stringify(snapshot)
+    if (encoded.length > MAX_SWR_SNAPSHOT_BYTES) return
+    window.localStorage.setItem(SWR_SNAPSHOT_KEY, encoded)
+  } catch {
+    // Storage quota or restricted mode
+  }
+}
 
 export class ApiHttpError extends Error {
   status: number
@@ -265,6 +473,8 @@ export async function queryBrisaLocation(
             : 'Hotspots request failed',
       })
     }
+
+    saveSwrSnapshot(air, hotspots)
 
     return {
       air,

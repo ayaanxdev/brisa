@@ -546,7 +546,7 @@ export function ExposureSimulatorPanel({
               )}
             </div>
             {locationLabel && (
-              <p className="mt-0.5 truncate tabular-nums text-[11px] text-[#71717A]">
+              <p className="mt-0.5 truncate tabular-nums text-[11px] text-[#8E95A2]">
                 {locationLabel}
               </p>
             )}
@@ -614,7 +614,11 @@ export function ExposureSimulatorPanel({
           {/* Contrast scrim for bottom atmospheric metrics */}
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-[#111113]/90 via-[#111113]/40 to-transparent"
+            className="pointer-events-none absolute inset-x-0 bottom-0 h-24"
+            style={{
+              background:
+                'linear-gradient(to top, rgba(17,17,19,0.92) 0%, rgba(17,17,19,0.68) 25%, rgba(17,17,19,0.30) 52%, rgba(17,17,19,0.08) 78%, rgba(17,17,19,0) 100%)',
+            }}
           />
 
           {/* Top overlay readout */}
@@ -689,9 +693,9 @@ export function ExposureSimulatorPanel({
                   ? lungDose.inhaledPm25Ug.toFixed(1)
                   : Math.round(lungDose.inhaledPm25Ug)}
               </span>
-              <span className="text-xs text-[#71717A]">µg inhaled</span>
+              <span className="text-xs text-[#8E95A2]">µg inhaled</span>
             </div>
-            <div className="mt-1 text-[11px] tabular-nums text-[#71717A]">
+            <div className="mt-1 text-[11px] tabular-nums text-[#8E95A2]">
               {lungDose.retainedLungDoseUg.toFixed(1)} µg retained in alveoli
             </div>
           </div>
@@ -703,7 +707,7 @@ export function ExposureSimulatorPanel({
             <div className="text-base font-semibold text-[#FAFAFA]">
               {lungDose.whoDailyBudgetPct.toFixed(0)}%
             </div>
-            <div className="text-[11px] text-[#71717A]">
+            <div className="text-[11px] text-[#8E95A2]">
               of Modeled 24h Ref (300 µg)
             </div>
           </div>
@@ -712,8 +716,8 @@ export function ExposureSimulatorPanel({
         {/* Activity & Mask segmented pills */}
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div className="space-y-1.5">
-            <div className="flex items-center gap-1 text-[11px] font-medium uppercase tracking-wider text-[#71717A]">
-              <Wind aria-hidden="true" className="h-3 w-3 text-[#71717A]" />
+            <div className="flex items-center gap-1 text-[11px] font-medium uppercase tracking-wider text-[#8E95A2]">
+              <Wind aria-hidden="true" className="h-3 w-3 text-[#8E95A2]" />
               <span>Activity</span>
             </div>
             <div
@@ -744,8 +748,8 @@ export function ExposureSimulatorPanel({
           </div>
 
           <div className="space-y-1.5">
-            <div className="flex items-center gap-1 text-[11px] font-medium uppercase tracking-wider text-[#71717A]">
-              <Shield aria-hidden="true" className="h-3 w-3 text-[#71717A]" />
+            <div className="flex items-center gap-1 text-[11px] font-medium uppercase tracking-wider text-[#8E95A2]">
+              <Shield aria-hidden="true" className="h-3 w-3 text-[#8E95A2]" />
               <span>Mask</span>
             </div>
             <div
@@ -785,7 +789,7 @@ export function ExposureSimulatorPanel({
                 {formatDurationMinutes(durationMin)}
               </span>
             </span>
-            <span className="text-[11px] text-[#71717A]">
+            <span className="text-[11px] text-[#8E95A2]">
               {lungDose.minuteVentilationLMin.toFixed(1)} L/min ·{' '}
               {Math.round(lungDose.totalAirVolumeL).toLocaleString()} L
             </span>
@@ -800,7 +804,7 @@ export function ExposureSimulatorPanel({
             aria-label="Exposure duration in minutes"
             className="brisa-slider w-full"
           />
-          <div className="flex justify-between text-[11px] tabular-nums text-[#71717A]">
+          <div className="flex justify-between text-[11px] tabular-nums text-[#8E95A2]">
             <span>15m</span>
             <span>1h</span>
             <span>2h</span>
@@ -817,9 +821,9 @@ export function ExposureSimulatorPanel({
             <Home aria-hidden="true" className="h-3.5 w-3.5 text-[#A1A1AA]" />
             <span className="brisa-section-label">Indoor 4h Decay</span>
           </div>
-          <span className="tabular-nums text-[11px] text-[#71717A]">
+          <span className="tabular-nums text-[11px] text-[#8E95A2]">
             {indoorDecay.isClearAirBaseline ? (
-              <span className="text-[#71717A]">
+              <span className="text-[#8E95A2]">
                 Assumed {CLEAR_AIR_BASELINE_PM25} µg/m³ outdoor baseline
               </span>
             ) : indoorDecay.minutesToSafeThreshold === 0 ? (
@@ -842,7 +846,7 @@ export function ExposureSimulatorPanel({
         {/* Windows & Purifier controls */}
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div className="space-y-1.5">
-            <div className="text-[11px] font-medium uppercase tracking-wider text-[#71717A]">
+            <div className="text-[11px] font-medium uppercase tracking-wider text-[#8E95A2]">
               Windows
             </div>
             <div
@@ -873,7 +877,7 @@ export function ExposureSimulatorPanel({
           </div>
 
           <div className="space-y-1.5">
-            <div className="text-[11px] font-medium uppercase tracking-wider text-[#71717A]">
+            <div className="text-[11px] font-medium uppercase tracking-wider text-[#8E95A2]">
               Purifier CADR
             </div>
             <div
@@ -1034,7 +1038,7 @@ export function ExposureSimulatorPanel({
                 x={xForMin(m)}
                 y={svgH - 4}
                 textAnchor={m === 0 ? 'start' : m === 240 ? 'end' : 'middle'}
-                fill="#71717A"
+                fill="#8E95A2"
                 fontSize="10"
               >
                 {m / 60}h
@@ -1051,7 +1055,7 @@ export function ExposureSimulatorPanel({
 
           {/* Keyboard-focusable timeline scrubber */}
           <div className="mt-1.5 space-y-1">
-            <div className="flex items-center justify-between text-[11px] tabular-nums text-[#71717A]">
+            <div className="flex items-center justify-between text-[11px] tabular-nums text-[#8E95A2]">
               <span>Inspect timeline</span>
               <span>
                 {hoveredPoint
@@ -1092,7 +1096,7 @@ export function ExposureSimulatorPanel({
             </strong>{' '}
             µg/m³
           </span>
-          <span className="text-[11px] text-[#71717A]">
+          <span className="text-[11px] text-[#8E95A2]">
             {indoorDecay.achPerHour.toFixed(2)} +{' '}
             {indoorDecay.purifierAchPerHour.toFixed(1)} ACH
           </span>

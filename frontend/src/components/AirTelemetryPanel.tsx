@@ -9,7 +9,6 @@ import {
   Navigation2,
   ShieldAlert,
   ShieldCheck,
-  SlidersHorizontal,
   Thermometer,
   Wind,
 } from 'lucide-react'
@@ -142,7 +141,7 @@ function TrendSparkline48h({
   }
 
   return (
-    <div className="space-y-1">
+    <div className="space-y-1.5">
       <svg
         viewBox={`0 0 ${width} ${height}`}
         className="h-14 w-full overflow-visible"
@@ -222,7 +221,7 @@ function TrendSparkline48h({
         )}
       </svg>
 
-      <div className="flex items-center justify-between text-[11px] tabular-nums text-[#71717A]">
+      <div className="flex items-center justify-between text-[11px] tabular-nums text-[#8E95A2]">
         <span>-24h</span>
         <span className="text-[#A1A1AA]">Now</span>
         <span>+24h</span>
@@ -237,6 +236,7 @@ interface AirTelemetryPanelProps {
   loading: boolean
   isSampleFallback: boolean
   sampleLabel?: string | null
+  isSwrRefreshing?: boolean
   collapsed: boolean
   onToggleCollapse: () => void
   advisory: AirAdvisoryResponse | null
@@ -244,8 +244,8 @@ interface AirTelemetryPanelProps {
   advisoryError: string | null
   advisoryLanguage: AdvisoryLanguage
   onAdvisoryLanguageChange: (language: AdvisoryLanguage) => void
-  simulatorOpen?: boolean
-  onToggleSimulator?: () => void
+  onLoadSampleReplay?: () => void
+  onRetryLive?: () => void
 }
 
 export function AirTelemetryPanel({
@@ -254,6 +254,7 @@ export function AirTelemetryPanel({
   loading,
   isSampleFallback,
   sampleLabel = null,
+  isSwrRefreshing = false,
   collapsed,
   onToggleCollapse,
   advisory,
@@ -261,8 +262,8 @@ export function AirTelemetryPanel({
   advisoryError,
   advisoryLanguage,
   onAdvisoryLanguageChange,
-  simulatorOpen = false,
-  onToggleSimulator,
+  onLoadSampleReplay,
+  onRetryLive,
 }: AirTelemetryPanelProps) {
   const tone = getNaqiTone(air?.aqi.india_naqi ?? null)
   const mieVisibility = computeMieVisibility(air?.pm25_ug_m3, air?.pm10_ug_m3)
@@ -326,7 +327,7 @@ export function AirTelemetryPanel({
         <span className="font-semibold tabular-nums">
           {air?.pm25_ug_m3 != null ? `${air.pm25_ug_m3.toFixed(1)} µg/m³` : '--'}
         </span>
-        <span className="text-[#71717A] tabular-nums">
+        <span className="text-[#8E95A2] tabular-nums">
           NAQI {air?.aqi.india_naqi ?? '--'}
         </span>
         <ChevronUp
@@ -366,12 +367,14 @@ export function AirTelemetryPanel({
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
-          <span className="tabular-nums text-[11px] text-[#71717A]">
-            {loading
-              ? 'Syncing…'
-              : air
-                ? `${air.coordinates.lat.toFixed(4)}, ${air.coordinates.lon.toFixed(4)}`
-                : '--'}
+          <span className="tabular-nums text-[11px] text-[#8E95A2]">
+            {isSwrRefreshing
+              ? 'Refreshing…'
+              : loading
+                ? 'Syncing…'
+                : air
+                  ? `${air.coordinates.lat.toFixed(4)}, ${air.coordinates.lon.toFixed(4)}`
+                  : '--'}
           </span>
           <button
             type="button"
@@ -408,12 +411,12 @@ export function AirTelemetryPanel({
                       ? air.pm25_ug_m3.toFixed(1)
                       : '--'}
                   </span>
-                  <span className="text-sm text-[#71717A]">µg/m³</span>
+                  <span className="text-sm text-[#8E95A2]">µg/m³</span>
                 </div>
               </div>
 
               <div className="text-right tabular-nums">
-                <div className="text-[11px] font-medium uppercase tracking-[0.08em] text-[#71717A]">
+                <div className="text-[11px] font-medium uppercase tracking-[0.08em] text-[#8E95A2]">
                   Uncertainty
                 </div>
                 <div className="mt-1 text-lg font-semibold text-[#FAFAFA]">
@@ -421,7 +424,7 @@ export function AirTelemetryPanel({
                     ? `±${air.pm25_uncertainty_ug_m3.toFixed(1)}`
                     : '--'}
                 </div>
-                <div className="text-[11px] text-[#71717A]">
+                <div className="text-[11px] text-[#8E95A2]">
                   IDW + spread
                 </div>
               </div>
@@ -430,10 +433,10 @@ export function AirTelemetryPanel({
             {/* Dual Index: India NAQI & US EPA AQI */}
             <div className="mt-4 flex items-stretch justify-between gap-4 border-t border-white/[0.08] pt-3.5">
               <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-[0.08em] text-[#71717A]">
+                <div className="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-[0.08em] text-[#8E95A2]">
                   <Gauge
                     aria-hidden="true"
-                    className="h-3.5 w-3.5 shrink-0 text-[#71717A]"
+                    className="h-3.5 w-3.5 shrink-0 text-[#8E95A2]"
                   />
                   <span>India NAQI</span>
                 </div>
@@ -445,7 +448,7 @@ export function AirTelemetryPanel({
                     {air?.aqi.india_category ?? 'Unavailable'}
                   </span>
                 </div>
-                <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-[#71717A]">
+                <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-[#8E95A2]">
                   <span>{air?.aqi.india_prominent_pollutant ?? 'PM2.5'}</span>
                   <span aria-hidden="true">·</span>
                   <span>
@@ -459,7 +462,7 @@ export function AirTelemetryPanel({
               <div aria-hidden="true" className="w-px bg-white/[0.08]" />
 
               <div className="min-w-0 flex-1 text-right">
-                <div className="text-[11px] font-medium uppercase tracking-[0.08em] text-[#71717A]">
+                <div className="text-[11px] font-medium uppercase tracking-[0.08em] text-[#8E95A2]">
                   US EPA AQI (2024)
                 </div>
                 <div className="mt-1 flex items-baseline justify-end gap-2 tabular-nums">
@@ -467,7 +470,7 @@ export function AirTelemetryPanel({
                     {air?.aqi.us_epa_aqi ?? '--'}
                   </span>
                 </div>
-                <div className="mt-0.5 truncate text-[11px] text-[#71717A]">
+                <div className="mt-0.5 truncate text-[11px] text-[#8E95A2]">
                   {air?.aqi.us_epa_category ?? 'Unavailable'}
                 </div>
               </div>
@@ -502,7 +505,7 @@ export function AirTelemetryPanel({
                 ? `${air.wind.speed_ms.toFixed(1)} m/s`
                 : '-- m/s'}
             </span>
-            <span className="text-zinc-500" aria-hidden="true">
+            <span className="text-[#8E95A2]" aria-hidden="true">
               ·
             </span>
             <span className="inline-flex items-center gap-1 text-zinc-200">
@@ -575,30 +578,12 @@ export function AirTelemetryPanel({
                   } km visual range`}
             </span>
           </div>
-          {onToggleSimulator && (
-            <button
-              type="button"
-              onClick={onToggleSimulator}
-              aria-pressed={simulatorOpen}
-              className={`inline-flex min-h-[28px] items-center gap-1.5 rounded-lg border px-3 py-1 text-[11px] font-medium transition-colors ${
-                simulatorOpen
-                  ? 'border-white/[0.14] bg-white/[0.08] text-[#FAFAFA]'
-                  : 'border-white/[0.08] bg-[#18181B] text-[#A1A1AA] hover:bg-white/[0.06] hover:text-[#FAFAFA]'
-              }`}
-            >
-              <SlidersHorizontal
-                aria-hidden="true"
-                className="h-3 w-3 text-[#A1A1AA]"
-              />
-              <span>{simulatorOpen ? 'Hide Simulator' : 'Haze & Lung Lab'}</span>
-            </button>
-          )}
         </div>
       </div>
 
       {/* 48h Sparkline, Cleanest Walk Window & 6-Pollutant Snapshot */}
       {air && (
-        <div className="space-y-3 border-b border-white/[0.08] px-5 py-3.5">
+        <div className="space-y-5 border-b border-white/[0.08] px-5 py-4">
           {air.cleanest_window_24h && (
             <div className="flex items-center justify-between gap-3 rounded-lg border border-emerald-500/20 bg-emerald-500/10 px-3 py-2 text-xs tabular-nums">
               <div className="flex min-w-0 items-center gap-2">
@@ -635,7 +620,7 @@ export function AirTelemetryPanel({
             <div className="space-y-1.5">
               <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums">
                 <span className="brisa-section-label">48h PM2.5 Trend</span>
-                <span className="text-[#71717A]">
+                <span className="text-[#8E95A2]">
                   {Math.min(
                     ...air.pm25_trend_48h.map((p) => p.pm25_ug_m3),
                   ).toFixed(0)}
@@ -701,12 +686,12 @@ export function AirTelemetryPanel({
                     key={item.key}
                     className="bg-[#111113] px-2.5 py-1.5"
                   >
-                    <div className="text-[11px] font-medium text-[#71717A]">
+                    <div className="text-[11px] font-medium text-[#8E95A2]">
                       {item.key}
                     </div>
                     <div className="mt-0.5 text-xs font-semibold text-[#FAFAFA]">
                       {item.value != null ? item.value.toFixed(item.decimals) : '--'}{' '}
-                      <span className="text-[11px] font-normal text-[#71717A]">
+                      <span className="text-[11px] font-normal text-[#8E95A2]">
                         {item.unit}
                       </span>
                     </div>
@@ -818,6 +803,10 @@ export function AirTelemetryPanel({
             </p>
           )}
         </div>
+
+        <p className="text-[10px] text-[#8E95A2]">
+          Informational air-quality estimate, not medical advice.
+        </p>
       </div>
 
       {/* Wind-Aware IDW Provenance & Station Weights */}
@@ -931,11 +920,11 @@ export function AirTelemetryPanel({
                     </span>
                     {upwind && (
                       <span className="shrink-0 rounded-md border border-sky-500/20 bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-semibold tracking-wider text-sky-400">
-                        UPWIND
+                        Upwind
                       </span>
                     )}
                   </div>
-                  <div className="mt-0.5 tabular-nums text-[11px] text-[#71717A]">
+                  <div className="mt-0.5 tabular-nums text-[11px] text-[#8E95A2]">
                     {s.distance_km.toFixed(1)} km · {s.age_hours.toFixed(1)}h
                     ago · w={s.weight.toFixed(4)}
                   </div>
@@ -976,7 +965,7 @@ export function AirTelemetryPanel({
                 <div className="text-rose-200 line-through decoration-rose-400">
                   {s.pm25_ug_m3.toFixed(1)}
                 </div>
-                <div className="text-[10px] font-semibold uppercase tracking-wider text-rose-300">
+                <div className="text-[10px] font-semibold tracking-wider text-rose-300">
                   Spike
                 </div>
               </div>
@@ -994,7 +983,7 @@ export function AirTelemetryPanel({
                     aria-hidden="true"
                     className="h-3.5 w-3.5 shrink-0 text-zinc-400"
                   />
-                  <span className="truncate line-through decoration-zinc-500">
+                  <span className="truncate line-through decoration-[#8E95A2]">
                     {s.station_name}
                   </span>
                 </div>
@@ -1003,16 +992,38 @@ export function AirTelemetryPanel({
                   old
                 </div>
               </div>
-              <div className="shrink-0 text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+              <div className="shrink-0 text-[10px] font-semibold tracking-wider text-zinc-400">
                 Excluded
               </div>
             </div>
           ))}
 
           {!isInitialSkeleton && air == null && (
-            <div className="py-2 text-xs text-rose-200/95">
-              Live telemetry unavailable. Start the backend or switch to Auto
-              or Sample Fallback.
+            <div className="space-y-2.5 py-2 text-xs text-rose-200/95">
+              <p>
+                Live telemetry unavailable. Start the backend or load a sample
+                replay.
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                {onRetryLive && (
+                  <button
+                    type="button"
+                    onClick={onRetryLive}
+                    className="inline-flex items-center rounded-md border border-white/[0.14] bg-white/[0.08] px-3 py-1.5 text-[11px] font-medium text-[#FAFAFA] transition-colors hover:bg-white/[0.12]"
+                  >
+                    Retry Live
+                  </button>
+                )}
+                {onLoadSampleReplay && (
+                  <button
+                    type="button"
+                    onClick={onLoadSampleReplay}
+                    className="inline-flex items-center rounded-md border border-amber-500/25 bg-amber-500/10 px-3 py-1.5 text-[11px] font-medium text-amber-300 transition-colors hover:bg-amber-500/15"
+                  >
+                    Load Sample Replay
+                  </button>
+                )}
+              </div>
             </div>
           )}
 

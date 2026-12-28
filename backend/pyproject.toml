@@ -7,22 +7,15 @@ authors = [
 ]
 requires-python = ">=3.14"
 dependencies = [
-    "apscheduler>=3.11.3",
     "fastapi>=0.168.1",
     "httpx>=0.29.0",
-    "numpy>=2.5.5",
     "pydantic-settings>=2.16.4",
     "scalar-fastapi>=1.14.1",
-    "sqlmodel>=0.0.50",
     "uvicorn[standard]>=0.57.0",
 ]
 
-[project.scripts]
-backend = "backend:main"
-
-[build-system]
-requires = ["uv_build>=0.13.15,<0.14.0"]
-build-backend = "uv_build"
+[tool.uv]
+package = false
 
 [dependency-groups]
 dev = [

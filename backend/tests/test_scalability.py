@@ -37,7 +37,11 @@ def isolated_sqlite(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         f"sqlite:///{(tmp_path / 'phase5a.db').as_posix()}",
     )
     db.init_db()
+    routes.air_rate_limiter.clear()
+    routes.hotspots_rate_limiter.clear()
+    routes.routes_rate_limiter.clear()
     routes.advisory_rate_limiter.clear()
+    routes.geocode_rate_limiter.clear()
     reset_provider_cooldowns()
     reset_llm_hourly_calls()
 
@@ -452,21 +456,11 @@ def test_cache_control_headers_and_cors_on_routes(
     async def fake_stations(lat: float, lon: float) -> list[Any]:
         return []
 
-    async def fake_hotspots_wind(lat: float, lon: float, **kwargs: Any) -> dict[str, Any]:
-        return {
-            "count_50km": 0,
-            "upwind_count": 0,
-            "nearest_km": None,
-            "max_frp_mw": None,
-            "hotspots": [],
-        }
-
     async def fake_hotspots(lat: float, lon: float, **kwargs: Any) -> list[Any]:
         return []
 
     monkeypatch.setattr(routes, "fetch_open_meteo_bundle", fake_om)
     monkeypatch.setattr(routes, "fetch_nearby_pm25_stations", fake_stations)
-    monkeypatch.setattr(routes, "fetch_nearby_hotspots_with_wind", fake_hotspots_wind)
     monkeypatch.setattr(routes, "fetch_nearby_hotspots", fake_hotspots)
 
     with TestClient(app) as client:

@@ -10,7 +10,7 @@ from scalar_fastapi import Theme, get_scalar_api_reference
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.api.routes import router
-from app.config import APP_NAME, APP_TAGLINE, settings
+from app.config import APP_NAME, APP_TAGLINE, APP_VERSION, settings
 from app.db import init_db
 
 
@@ -114,7 +114,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 app = FastAPI(
     title=APP_NAME,
     description=APP_TAGLINE,
-    version="1.1.0",
+    version=APP_VERSION,
     docs_url=None,
     redoc_url=None,
     lifespan=lifespan,

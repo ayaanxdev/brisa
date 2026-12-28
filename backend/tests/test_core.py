@@ -77,8 +77,13 @@ def test_staleness_and_spike_rejection() -> None:
     assert out.source_type == "live_fused"
     assert len(out.excluded_stations) == 1
     assert out.excluded_stations[0].station_id == "s5"
+    assert out.excluded_stations[0].lat == 12.972
+    assert out.excluded_stations[0].lon == 77.592
     assert len(out.spike_rejections) == 1
     assert out.spike_rejections[0].station_id == "s4"
+    assert out.spike_rejections[0].lat == 12.975
+    assert out.spike_rejections[0].lon == 77.595
+    assert all("lat" in row and "lon" in row for row in out.used_stations)
     assert out.fused_pm25 is not None
     assert 15.0 <= out.fused_pm25 <= 26.0
     assert estimate_grap_stage(50) == "None"

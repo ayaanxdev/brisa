@@ -11,7 +11,7 @@ import httpx
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from app.config import APP_SERVICE_SLUG, settings
+from app.config import APP_SERVICE_SLUG, APP_VERSION, settings
 from app.core.aqi import compute_dual_aqi
 from app.core.claimguard import (
     FactGraph,
@@ -28,7 +28,11 @@ from app.core.ratelimit import SlidingWindowRateLimiter, extract_client_ip
 from app.core.singleflight import singleflight
 from app.db import grid_cell
 from app.evals.claimguard_eval import SUMMARY_OUTPUT_PATH
-from app.services.firms import fetch_nearby_hotspots, fetch_nearby_hotspots_with_wind
+from app.services.firms import (
+    DEFAULT_HOTSPOTS_DAYS,
+    fetch_nearby_hotspots,
+    summarize_hotspots_with_wind,
+)
 from app.services.geocode import GeocodeError, normalize_geocode_query, search_places
 from app.services.open_meteo import (
     extract_pm25_trend_and_cleanest_window,
@@ -50,6 +54,15 @@ from app.services.osrm import (
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+air_rate_limiter = SlidingWindowRateLimiter(
+    max_tracked_ips=settings.rate_limit_max_tracked_ips,
+)
+hotspots_rate_limiter = SlidingWindowRateLimiter(
+    max_tracked_ips=settings.rate_limit_max_tracked_ips,
+)
+routes_rate_limiter = SlidingWindowRateLimiter(
+    max_tracked_ips=settings.rate_limit_max_tracked_ips,
+)
 advisory_rate_limiter = SlidingWindowRateLimiter(
     max_tracked_ips=settings.rate_limit_max_tracked_ips,
 )
@@ -120,6 +133,7 @@ async def health(response: Response) -> dict[str, str]:
     return {
         "status": "ok",
         "service": APP_SERVICE_SLUG,
+        "version": APP_VERSION,
         "phase": "phase-1",
     }
 
@@ -135,12 +149,76 @@ async def health(response: Response) -> dict[str, str]:
     ),
 )
 async def get_current_air(
+    request: Request,
     response: Response,
     lat: float = Query(..., ge=-90.0, le=90.0),
     lon: float = Query(..., ge=-180.0, le=180.0),
 ) -> dict[str, Any]:
+    _enforce_ip_rate_limit(
+        air_rate_limiter,
+        request,
+        max_requests=settings.air_rate_limit_requests,
+        window_seconds=settings.air_rate_limit_window_seconds,
+        detail="Air quality rate limit exceeded; retry shortly.",
+    )
     response.headers["Cache-Control"] = "public, max-age=60, s-maxage=300"
-    bundle = await fetch_open_meteo_bundle(lat, lon)
+
+    bundle_res, readings_res, hotspots_res = await asyncio.gather(
+        fetch_open_meteo_bundle(lat, lon),
+        fetch_nearby_pm25_stations(lat, lon),
+        fetch_nearby_hotspots(
+            lat,
+            lon,
+            radius_km=50.0,
+            days=DEFAULT_HOTSPOTS_DAYS,
+        ),
+        return_exceptions=True,
+    )
+
+    if isinstance(bundle_res, BaseException):
+        if isinstance(bundle_res, httpx.TimeoutException):
+            raise HTTPException(
+                status_code=504,
+                detail="Upstream air quality service timed out.",
+                headers={"Cache-Control": "no-store"},
+            ) from bundle_res
+        if isinstance(bundle_res, (httpx.HTTPError, ValueError)):
+            raise HTTPException(
+                status_code=503,
+                detail="Air quality telemetry is temporarily unavailable.",
+                headers={"Cache-Control": "no-store"},
+            ) from bundle_res
+        raise bundle_res
+    bundle = bundle_res
+
+    if isinstance(readings_res, BaseException):
+        if isinstance(readings_res, (httpx.HTTPError, ValueError)):
+            logger.warning(
+                "OpenAQ lookup failed for (%s, %s); falling back to Open-Meteo: %s",
+                lat,
+                lon,
+                readings_res,
+            )
+            readings = []
+        else:
+            raise readings_res
+    else:
+        readings = readings_res
+
+    if isinstance(hotspots_res, BaseException):
+        if isinstance(hotspots_res, (httpx.HTTPError, ValueError)):
+            logger.warning(
+                "NASA FIRMS lookup failed for (%s, %s); continuing without hotspots: %s",
+                lat,
+                lon,
+                hotspots_res,
+            )
+            hotspots = []
+        else:
+            raise hotspots_res
+    else:
+        hotspots = hotspots_res
+
     air_current = _current(bundle, "air_quality")
     weather_current = _current(bundle, "weather")
 
@@ -159,11 +237,10 @@ async def get_current_air(
         allow_negative=True,
     )
 
-    readings = await fetch_nearby_pm25_stations(lat, lon)
-    thermal_hotspots = await fetch_nearby_hotspots_with_wind(
-        lat,
-        lon,
-        radius_km=50.0,
+    thermal_hotspots = summarize_hotspots_with_wind(
+        hotspots,
+        lat=lat,
+        lon=lon,
         wind_from_deg=wind_from,
     )
     fusion = fuse_station_readings(
@@ -231,12 +308,20 @@ async def get_current_air(
     description="Return VIIRS active thermal detections within radius_km ordered by distance.",
 )
 async def get_hotspots(
+    request: Request,
     response: Response,
     lat: float = Query(..., ge=-90.0, le=90.0),
     lon: float = Query(..., ge=-180.0, le=180.0),
     radius_km: float = Query(50.0, ge=1.0, le=200.0),
-    days: int = Query(2, ge=1, le=10),
+    days: int = Query(DEFAULT_HOTSPOTS_DAYS, ge=1, le=10),
 ) -> dict[str, Any]:
+    _enforce_ip_rate_limit(
+        hotspots_rate_limiter,
+        request,
+        max_requests=settings.hotspots_rate_limit_requests,
+        window_seconds=settings.hotspots_rate_limit_window_seconds,
+        detail="Hotspot search rate limit exceeded; retry shortly.",
+    )
     response.headers["Cache-Control"] = "public, max-age=60, s-maxage=300"
     hotspots = await fetch_nearby_hotspots(lat, lon, radius_km=radius_km, days=days)
     return {
@@ -663,6 +748,7 @@ async def _resolve_cell_pm25(
     ),
 )
 async def compare_routes(
+    request: Request,
     response: Response,
     origin_lat: float = Query(..., ge=-90.0, le=90.0),
     origin_lon: float = Query(..., ge=-180.0, le=180.0),
@@ -670,6 +756,13 @@ async def compare_routes(
     dest_lon: float = Query(..., ge=-180.0, le=180.0),
     mode: Annotated[TravelMode, Query()] = "foot",
 ) -> dict[str, Any]:
+    _enforce_ip_rate_limit(
+        routes_rate_limiter,
+        request,
+        max_requests=settings.routes_rate_limit_requests,
+        window_seconds=settings.routes_rate_limit_window_seconds,
+        detail="Route comparison rate limit exceeded; retry shortly.",
+    )
     coords = (origin_lat, origin_lon, dest_lat, dest_lon)
     if not all(math.isfinite(val) for val in coords):
         raise HTTPException(
@@ -704,22 +797,49 @@ async def compare_routes(
     ordered_cells = order_unique_cells_for_routes(route_samples)
 
     # Reuse probed cached snapshots directly so mid-loop TTL expiry never triggers extra live calls.
-    resolved_cells: dict[tuple[float, float], tuple[float, str]] = {}
-    uncached_count = 0
+    cached_targets: list[tuple[tuple[float, float], dict[str, Any]]] = []
+    uncached_targets: list[tuple[float, float]] = []
+    seen_uncached: set[tuple[float, float]] = set()
     for cell in ordered_cells:
         c_lat, c_lon = cell
         cached_bundle = get_cached_open_meteo_bundle(c_lat, c_lon)
-        if cached_bundle is None and uncached_count >= MAX_ROUTE_UNCACHED_CELL_LOOKUPS:
-            continue
-        pm25, src_type, cache_hit = await _resolve_cell_pm25(
-            c_lat,
-            c_lon,
-            preloaded_bundle=cached_bundle,
+        if cached_bundle is not None:
+            cached_targets.append((cell, cached_bundle))
+        elif cell not in seen_uncached:
+            seen_uncached.add(cell)
+            uncached_targets.append(cell)
+
+    targets: list[tuple[tuple[float, float], dict[str, Any] | None]] = [
+        *cached_targets,
+        *((cell, None) for cell in uncached_targets[:MAX_ROUTE_UNCACHED_CELL_LOOKUPS]),
+    ]
+    resolved_cells: dict[tuple[float, float], tuple[float, str]] = {}
+    if targets:
+        results = await asyncio.gather(
+            *(
+                _resolve_cell_pm25(
+                    cell[0],
+                    cell[1],
+                    preloaded_bundle=preloaded,
+                )
+                for cell, preloaded in targets
+            ),
+            return_exceptions=True,
         )
-        if cached_bundle is None and not cache_hit:
-            uncached_count += 1
-        if pm25 is not None:
-            resolved_cells[cell] = (pm25, src_type)
+        for (cell, _), res in zip(targets, results, strict=True):
+            if isinstance(res, BaseException):
+                if isinstance(res, (httpx.HTTPError, ValueError)):
+                    logger.warning(
+                        "Cell PM2.5 lookup failed for (%s, %s); skipping cell: %s",
+                        cell[0],
+                        cell[1],
+                        res,
+                    )
+                    continue
+                raise res
+            pm25, src_type, _cache_hit = res
+            if pm25 is not None:
+                resolved_cells[cell] = (pm25, src_type)
 
     if not resolved_cells:
         raise HTTPException(
